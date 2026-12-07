@@ -810,6 +810,28 @@ impl Read {
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
     }
 
+    /// Deduplicates identical global barriers within a single `Barrier` batch
+    /// and collapses the batch to `[FULL]` when a full sync/access barrier is present.
+    fn dedup_kept(&mut self) {
+        if self.kept.len() <= 1 {
+            return;
+        }
+        if self.kept.contains(&FULL) {
+            self.kept.clear();
+            self.kept.push(FULL);
+            return;
+        }
+        let mut write = 0usize;
+        for read_idx in 0..self.kept.len() {
+            let g = self.kept[read_idx];
+            if !self.kept[..write].contains(&g) {
+                self.kept[write] = g;
+                write += 1;
+            }
+        }
+        self.kept.truncate(write);
+    }
+
     /// One texture entry of a group, as a barrier on the texture's host
     /// texture (made now if it is not: the module's notes), with what it
     /// says to the list and to the texture's twin.
@@ -1098,6 +1120,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         self::read(count, groups, read);
         read.widen();
         read.host_access();
+        read.dedup_kept();
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             let recorded = if read.kept.is_empty() && read.textures.is_empty() {
