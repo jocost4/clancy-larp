@@ -428,6 +428,7 @@ pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> 
         return Vec::new();
     }
     let mut writes: Vec<(Arc<Readback>, Arc<Shadow>, Vec<_>)> = Vec::new();
+    let mut by_rb: crate::host::FastMap<usize, usize> = crate::host::FastMap::default();
     for run in runs {
         for Writes { shadow, mut ranges } in run.readback_writes() {
             let Some(rb) = shadow.readback().cloned() else { continue };
@@ -439,9 +440,26 @@ pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> 
             if ranges.is_empty() {
                 continue;
             }
-            match writes.iter_mut().find(|(object, _, _)| Arc::ptr_eq(object, &rb)) {
-                Some((_, _, merged)) => merged.extend(ranges),
-                None => writes.push((rb, shadow, ranges)),
+            let key = Arc::as_ptr(&rb) as usize;
+            let found = if writes.len() >= 8 {
+                if by_rb.is_empty() {
+                    by_rb.reserve(writes.len() + 1);
+                    for (i, (object, _, _)) in writes.iter().enumerate() {
+                        by_rb.insert(Arc::as_ptr(object) as usize, i);
+                    }
+                }
+                by_rb.get(&key).copied()
+            } else {
+                writes.iter().position(|(object, _, _)| Arc::ptr_eq(object, &rb))
+            };
+            match found {
+                Some(i) => writes[i].2.extend(ranges),
+                None => {
+                    if !by_rb.is_empty() {
+                        by_rb.insert(key, writes.len());
+                    }
+                    writes.push((rb, shadow, ranges));
+                }
             }
         }
     }
@@ -468,11 +486,17 @@ pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> 
     }
     #[cfg(feature = "diagnostics")]
     if VERIFY_WAITING.swap(false, Relaxed) {
+        let written = (out.len() > 8)
+            .then(|| out.iter().map(|c| Arc::as_ptr(&c.rb) as usize).collect::<crate::host::FastSet<usize>>());
         let all: Vec<Arc<Readback>> = objects().values().cloned().collect();
         for rb in all {
             let Some(v) = rb.verify.lock().unwrap_or_else(|e| e.into_inner()).take() else { continue };
             let copy = rb.copy.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
-            let Some(shadow) = copy.filter(|_| !out.iter().any(|c| Arc::ptr_eq(&c.rb, &rb))) else {
+            let in_out = match &written {
+                Some(set) => set.contains(&(Arc::as_ptr(&rb) as usize)),
+                None => out.iter().any(|c| Arc::ptr_eq(&c.rb, &rb)),
+            };
+            let Some(shadow) = copy.filter(|_| !in_out) else {
                 add(VERIFY_SKIPPED, 1);
                 continue;
             };

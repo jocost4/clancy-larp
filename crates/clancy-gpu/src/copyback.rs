@@ -235,9 +235,14 @@ pub(crate) fn behind(
     }
     let frame = crate::frame::current();
     // Every host texture copied, once.
-    let mut sources: Vec<&Arc<HostTexture>> = Vec::new();
+    let mut sources: Vec<&Arc<HostTexture>> = Vec::with_capacity(kept.len());
+    let mut seen = (kept.len() > 8).then(|| crate::host::FastSet::with_capacity_and_hasher(kept.len(), Default::default()));
     for (_, copy) in &kept {
-        if !sources.iter().any(|s| Arc::ptr_eq(s, copy)) {
+        let fresh = match &mut seen {
+            Some(set) => set.insert(Arc::as_ptr(copy) as usize),
+            None => !sources.iter().any(|s| Arc::ptr_eq(s, copy)),
+        };
+        if fresh {
             sources.push(copy);
         }
     }
