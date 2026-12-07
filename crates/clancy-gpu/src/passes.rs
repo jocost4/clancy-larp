@@ -143,16 +143,14 @@ struct Pass {
 
 /// The lists' passes, by the list's address (a list is recorded by one
 /// thread at a time, not always the same one).
-static PASSES: [Mutex<Vec<Pass>>; 16] = [const { Mutex::new(Vec::new()) }; 16];
+static PASSES: [Mutex<Option<crate::host::FastMap<usize, Pass>>>; 16] = [const { Mutex::new(None) }; 16];
 
 fn with<R>(list: *mut c_void, f: impl FnOnce(&mut Pass) -> R) -> R {
     let list = list as usize;
     let mut passes = PASSES[(list >> 6) % PASSES.len()].lock().unwrap_or_else(|e| e.into_inner());
-    let at = passes.iter().position(|p| p.list == list).unwrap_or_else(|| {
-        passes.push(Pass { list, ..Default::default() });
-        passes.len() - 1
-    });
-    f(&mut passes[at])
+    let map = passes.get_or_insert_with(Default::default);
+    let pass = map.entry(list).or_insert_with(|| Pass { list, ..Default::default() });
+    f(pass)
 }
 
 fn draw(list: *mut c_void) {
@@ -232,12 +230,16 @@ pub(crate) fn by(site: usize) {
 }
 
 /// The command signatures the layer made, with their argument's kind.
-static SIGNATURES: RwLock<Vec<(usize, i32)>> = RwLock::new(Vec::new());
+static SIGNATURES: RwLock<Option<crate::host::FastMap<usize, i32>>> = RwLock::new(None);
 
 /// `signature` executes arguments of kind `kind`
 /// (`D3D12_INDIRECT_ARGUMENT_TYPE`).
 pub(crate) fn signature(signature: &ID3D12CommandSignature, kind: u32) {
-    SIGNATURES.write().unwrap_or_else(|e| e.into_inner()).push((signature.as_raw() as usize, kind as i32));
+    SIGNATURES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(signature.as_raw() as usize, kind as i32);
 }
 
 /// The host's method table as it was, and where it is.
@@ -299,9 +301,9 @@ counted!(
         let kind = SIGNATURES
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find(|(s, _)| *s == signature as usize)
-            .map(|(_, kind)| D3D12_INDIRECT_ARGUMENT_TYPE(*kind));
+            .as_ref()
+            .and_then(|map| map.get(&(signature as usize)).copied())
+            .map(D3D12_INDIRECT_ARGUMENT_TYPE);
         match kind {
             Some(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH) => end(this, DISPATCH_INDIRECT),
             Some(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS) => end(this, RAYS),

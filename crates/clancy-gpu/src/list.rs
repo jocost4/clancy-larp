@@ -682,11 +682,16 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
     // The lists taken: where its host lists are (entry, places), or none
     // for a list with a wait.
     let mut seen: Vec<(This, Option<(usize, Vec<usize>)>)> = Vec::new();
+    let mut seen_map = (lists.len() > 8).then(|| crate::host::FastMap::with_capacity_and_hasher(lists.len(), Default::default()));
     for &this in lists {
         if this.is_null() {
             continue;
         }
-        if let Some((_, at)) = seen.iter().find(|(t, _)| *t == this) {
+        let found = match &seen_map {
+            Some(map) => map.get(&this),
+            None => seen.iter().find(|(t, _)| *t == this).map(|(_, at)| at),
+        };
+        if let Some(at) = found {
             match at {
                 Some((entry, places)) if entry + 1 == parts.len() => parts[*entry].2.extend_from_slice(places),
                 _ => {
@@ -750,7 +755,13 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             taken.push(detached);
             places.push(place);
         }
-        seen.push((this, single.then(|| (parts.len() - 1, places))));
+        let entry = single.then(|| (parts.len() - 1, places));
+        match &mut seen_map {
+            Some(map) => {
+                map.insert(this, entry);
+            }
+            None => seen.push((this, entry)),
+        }
     }
     // (The first entry is empty if the first list begins with a wait.)
     parts.retain(|(_, taken, _)| !taken.is_empty());
@@ -787,12 +798,17 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
     let mut taken: Vec<Detached> = Vec::new();
     // The lists taken, with the places of their host lists in `taken`.
     let mut seen: Vec<(This, Vec<usize>)> = Vec::new();
+    let mut seen_map = (lists.len() > 8).then(|| crate::host::FastMap::with_capacity_and_hasher(lists.len(), Default::default()));
     let mut order = Vec::new();
     for &this in lists {
         if this.is_null() {
             continue;
         }
-        if let Some((_, places)) = seen.iter().find(|(t, _)| *t == this) {
+        let found = match &seen_map {
+            Some(map) => map.get(&this),
+            None => seen.iter().find(|(t, _)| *t == this).map(|(_, places)| places),
+        };
+        if let Some(places) = found {
             order.extend_from_slice(places);
             continue;
         }
@@ -826,7 +842,12 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             _state: Some(state),
         });
         order.extend_from_slice(&places);
-        seen.push((this, places));
+        match &mut seen_map {
+            Some(map) => {
+                map.insert(this, places);
+            }
+            None => seen.push((this, places)),
+        }
     }
     (taken, order)
 }

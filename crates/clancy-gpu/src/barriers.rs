@@ -578,6 +578,7 @@ pub(crate) struct Read {
     /// borrow.
     textures: Vec<Texture>,
     copies: Vec<std::sync::Arc<crate::resource::HostTexture>>,
+    copy_index: crate::host::FastMap<usize, usize>,
     /// What each of `textures` says of its texture to the list
     /// (`crate::host::HostList::stated`): its place in `copies`, and
     /// whether the entry goes to a layout the title writes it in.
@@ -614,6 +615,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.any_access = 0;
     read.textures.clear();
     read.copies.clear();
+    read.copy_index.clear();
     read.says.clear();
     read.twins.clear();
     read.refused = 0;
@@ -761,13 +763,12 @@ impl Read {
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
-        let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
-            Some(at) => at,
-            None => {
-                self.copies.push(copy.clone());
-                self.copies.len() - 1
-            }
-        };
+        let ptr = std::sync::Arc::as_ptr(&copy) as usize;
+        let at = *self.copy_index.entry(ptr).or_insert_with(|| {
+            let idx = self.copies.len();
+            self.copies.push(copy.clone());
+            idx
+        });
         if let Some(twin) = twin {
             // The shaders' unordered access is the twin's, a texture the
             // entry does not name: its sync and access also as a global
@@ -1072,6 +1073,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         // (The list holds the textures from here: `HostList::stated`.)
         read.textures.clear();
         read.copies.clear();
+        read.copy_index.clear();
         read.twins.clear();
         read.orders_indirect
     })
