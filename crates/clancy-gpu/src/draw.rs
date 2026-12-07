@@ -5583,15 +5583,18 @@ impl State {
                 // entry as. A place the layout does not name has no twin:
                 // the title wrote no record there, and it reads the null
                 // slot as in the table's list.
-                let kinds: Vec<Option<ResourceType>> = twins
-                    .iter()
-                    .map(|(k, ..)| built.entries.iter().find(|&&e| e & crate::tablefill::INDEX == *k).map(|&e| entry_kind(e)))
-                    .collect();
                 if !twins.is_empty() {
                     crate::halves::add(crate::halves::N::Fresh, 1);
                 }
-                for ((k, view, twin), kind) in twins.iter().zip(kinds) {
-                    let Some(kind) = kind else {
+                for (k, view, twin) in &twins {
+                    let built = self.built_ref(compute, at);
+                    let Some(kind) = built
+                        .at
+                        .get(*k as usize)
+                        .and_then(|&i| usize::from(i).checked_sub(1))
+                        .and_then(|i| built.entries.get(i))
+                        .map(|&e| entry_kind(e))
+                    else {
                         continue;
                     };
                     let word = self.twin_entry(list, host, heap_key, view, twin, kind)?;
@@ -7394,6 +7397,7 @@ fn half_twins(
     halves: &[u32],
 ) -> Vec<(u32, View, View)> {
     let mut twins = Vec::new();
+    let mut seen = (halves.len() > 8).then(|| crate::host::FastSet::with_capacity_and_hasher(halves.len(), Default::default()));
     for &dword in halves {
         let k = dword / 8;
         let handle = table + u64::from(k) * 32;
@@ -7409,9 +7413,14 @@ fn half_twins(
         };
         if let Some(twin) = crate::halves::looked(view.as_ref())
             && let Some(view) = view
-            && !twins.iter().any(|w: &(u32, View, View)| w.0 == k)
         {
-            twins.push((k, view, twin));
+            let fresh = match &mut seen {
+                Some(set) => set.insert(k),
+                None => !twins.iter().any(|w: &(u32, View, View)| w.0 == k),
+            };
+            if fresh {
+                twins.push((k, view, twin));
+            }
         }
     }
     twins

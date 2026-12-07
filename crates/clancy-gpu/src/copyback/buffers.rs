@@ -182,6 +182,7 @@ fn release(block: Block) {
 
 /// A texture's buffer.
 pub(crate) struct Kept {
+    resource: usize,
     case: Case,
     buffer: ID3D12Resource,
     data: usize,
@@ -382,6 +383,7 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
     }
     let block = Block::make(total).ok_or("no read-back buffer")?;
     let k = Arc::new(Kept {
+        resource,
         case,
         buffer: block.buffer,
         data: block.data,
@@ -445,6 +447,7 @@ pub(crate) fn forget(resource: usize) {
 /// submission with a host copy already made.
 pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> {
     let mut work: Vec<(Arc<Kept>, Arc<HostTexture>)> = Vec::new();
+    let mut seen: crate::host::FastSet<usize> = crate::host::FastSet::default();
     let any_first = {
         let kepts = kept();
         if kepts.by_resource.is_empty() {
@@ -452,10 +455,21 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
         }
         for run in runs {
             for (resource, copy) in run.wrote() {
-                if let Some(k) = kepts.by_resource.get(&resource)
-                    && !work.iter().any(|(w, _)| Arc::ptr_eq(w, k))
-                {
-                    work.push((k.clone(), copy));
+                if let Some(k) = kepts.by_resource.get(&resource) {
+                    let fresh = if work.len() >= 8 {
+                        if seen.is_empty() {
+                            seen.reserve(work.len() + 1);
+                            for (w, _) in &work {
+                                seen.insert(Arc::as_ptr(w) as usize);
+                            }
+                        }
+                        seen.insert(Arc::as_ptr(k) as usize)
+                    } else {
+                        !work.iter().any(|(w, _)| Arc::ptr_eq(w, k))
+                    };
+                    if fresh {
+                        work.push((k.clone(), copy));
+                    }
                 }
             }
         }
@@ -463,7 +477,17 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
     };
     if any_first {
         let mut first = std::mem::take(&mut kept_mut().first);
-        first.retain(|(f, _)| !work.iter().any(|(w, _)| Arc::ptr_eq(w, f)));
+        if work.len() <= 8 {
+            first.retain(|(f, _)| !work.iter().any(|(w, _)| Arc::ptr_eq(w, f)));
+        } else {
+            if seen.is_empty() {
+                seen.reserve(work.len());
+                for (w, _) in &work {
+                    seen.insert(Arc::as_ptr(w) as usize);
+                }
+            }
+            first.retain(|(f, _)| !seen.contains(&(Arc::as_ptr(f) as usize)));
+        }
         add(FIRST_COPIES, first.len() as u64);
         work.extend(first);
     }
@@ -508,9 +532,17 @@ pub(super) fn sent(work: &[(Arc<Kept>, Arc<HostTexture>)], frame: u64) {
 pub(super) fn not_recorded(work: &[(Arc<Kept>, Arc<HostTexture>)]) {
     add(NOT_RECORDED, work.len() as u64);
     let mut kepts = kept_mut();
+    let mut in_first = (kepts.first.len() > 8 && work.len() > 1)
+        .then(|| kepts.first.iter().map(|(f, _)| Arc::as_ptr(f) as usize).collect::<crate::host::FastSet<usize>>());
     for (k, copy) in work {
-        if kepts.by_resource.values().any(|live| Arc::ptr_eq(live, k)) && !kepts.first.iter().any(|(f, _)| Arc::ptr_eq(f, k)) {
-            kepts.first.push((k.clone(), copy.clone()));
+        if kepts.by_resource.get(&k.resource).is_some_and(|live| Arc::ptr_eq(live, k)) {
+            let already = match &mut in_first {
+                Some(set) => !set.insert(Arc::as_ptr(k) as usize),
+                None => kepts.first.iter().any(|(f, _)| Arc::ptr_eq(f, k)),
+            };
+            if !already {
+                kepts.first.push((k.clone(), copy.clone()));
+            }
         }
     }
 }

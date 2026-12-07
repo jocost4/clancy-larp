@@ -1900,7 +1900,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
     for handle in unmade {
         crate::descriptor::remake(handle, crate::descriptor::host::By::Write);
     }
-    let mut titles: Vec<u64> = Vec::new();
+    let mut titles: crate::host::FastSet<u64> = crate::host::FastSet::default();
     let mut shown = 0usize;
     if let Some(s) = heap_slots().as_ref() {
         for (title, now) in s.by_handle.values() {
@@ -1912,9 +1912,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
                     keep_holds(list, holds);
                 }
             }
-            if !titles.contains(title) {
-                titles.push(*title);
-            }
+            titles.insert(*title);
         }
     }
     if let Some(m) = map_read().as_ref() {
