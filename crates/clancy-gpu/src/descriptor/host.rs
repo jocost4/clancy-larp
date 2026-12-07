@@ -3399,27 +3399,47 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
 
 /// Whether the host supports typed unordered access views in `format`.
 fn typed_store(format: u32) -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 = unknown, 1 = false, 2 = true
+    static FAST: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
     static KNOWN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+
+    let query = || {
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+            Format: DXGI_FORMAT(format as i32),
+            ..Default::default()
+        };
+        host().is_some_and(|h| {
+            // SAFETY: a plain query into a struct of its size.
+            unsafe {
+                h.device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_SUPPORT,
+                    (&raw mut support).cast(),
+                    size_of_val(&support) as u32,
+                )
+            }
+            .is_ok()
+                && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
+        })
+    };
+
+    if let Some(slot) = FAST.get(format as usize) {
+        match slot.load(Ordering::Relaxed) {
+            1 => return false,
+            2 => return true,
+            _ => {
+                let ok = query();
+                slot.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+                return ok;
+            }
+        }
+    }
+
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(&(_, ok)) = known.iter().find(|(f, _)| *f == format) {
         return ok;
     }
-    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-        Format: DXGI_FORMAT(format as i32),
-        ..Default::default()
-    };
-    let ok = host().is_some_and(|h| {
-        // SAFETY: a plain query into a struct of its size.
-        unsafe {
-            h.device.CheckFeatureSupport(
-                D3D12_FEATURE_FORMAT_SUPPORT,
-                (&raw mut support).cast(),
-                size_of_val(&support) as u32,
-            )
-        }
-        .is_ok()
-            && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
-    });
+    let ok = query();
     known.push((format, ok));
     ok
 }
