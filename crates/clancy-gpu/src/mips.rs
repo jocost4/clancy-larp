@@ -1598,6 +1598,7 @@ struct Store {
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
+    going_bytes: u64,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
@@ -1693,7 +1694,13 @@ impl Store {
         }
         self.looked = Some(frame);
         let finished = crate::host::finished();
-        self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
+        while let Some(&(started, at, bytes)) = self.going.front() {
+            if finished < started || frame < at + GOING_FRAMES {
+                break;
+            }
+            self.going.pop_front();
+            self.going_bytes = self.going_bytes.saturating_sub(bytes);
+        }
         let Some(f) = crate::cardmem::figures() else {
             premise(KEPT_NO_BUDGET, || {
                 "the system reports no budget for the card's memory: nothing is kept, or up to CLANCY_KEPT_MIPS_MB if set"
@@ -1705,7 +1712,7 @@ impl Store {
         };
         self.limit = kept_limit(Some(f.target()), kept_cap());
         self.trim_to_limit(frame);
-        let going: u64 = self.going.iter().map(|g| g.2).sum();
+        let going = self.going_bytes;
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
         if asked == 0 {
             return;
@@ -1733,6 +1740,7 @@ impl Store {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
+        self.going_bytes += s.bytes;
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
@@ -2508,6 +2516,32 @@ pub(crate) fn placed_pages(chunks: &[(usize, usize)]) -> Vec<(usize, usize)> {
         return Vec::new();
     }
     let live: Vec<bool> = with_mips(|m| notes.iter().map(|&(h, ..)| record(m, h).is_ok_and(|r| r.loaded.is_some())).collect());
+    let sorted_chunks: Vec<(usize, usize)> = if chunks.len() > 8 {
+        let mut v: Vec<(usize, usize)> = chunks.iter().map(|&(c, n)| (c, c + n)).collect();
+        v.sort_unstable();
+        let mut w = 0usize;
+        for i in 0..v.len() {
+            let (a, b) = v[i];
+            if w > 0 && a <= v[w - 1].1 {
+                v[w - 1].1 = v[w - 1].1.max(b);
+            } else {
+                v[w] = (a, b);
+                w += 1;
+            }
+        }
+        v.truncate(w);
+        v
+    } else {
+        Vec::new()
+    };
+    let in_chunks = |at: usize, len: usize| -> bool {
+        if sorted_chunks.is_empty() {
+            chunks.iter().any(|&(c, n)| at >= c && at + len <= c + n)
+        } else {
+            let i = sorted_chunks.partition_point(|&(c, _)| c <= at);
+            i > 0 && at + len <= sorted_chunks[i - 1].1
+        }
+    };
     let mut ranges = Vec::with_capacity(notes.len());
     for (&(_, at, len), live) in notes.iter().zip(live) {
         if !crate::pager::in_arena(at, len.max(1)) {
@@ -2515,7 +2549,7 @@ pub(crate) fn placed_pages(chunks: &[(usize, usize)]) -> Vec<(usize, usize)> {
             add(OUTSIDE_BYTES, len as u64);
             continue;
         }
-        if !live || !chunks.iter().any(|&(c, n)| at >= c && at + len <= c + n) {
+        if !live || !in_chunks(at, len) {
             add(NOTES_UNUSED, 1);
             continue;
         }
