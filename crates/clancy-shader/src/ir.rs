@@ -430,18 +430,43 @@ fn unspill(
             None
         }
     };
+    let mut by_slot: Vec<Vec<usize>> = vec![Vec::new(); slots.len()];
+    for (i, p) in parks.iter().enumerate() {
+        if let Some((_, reg, _, lane)) = *p
+            && let Ok(idx) = slots.binary_search(&(reg, lane))
+        {
+            by_slot[idx].push(i);
+        }
+    }
     let mut pairs: Vec<(u8, u32)> = Vec::new();
-    for &(reg, lane) in &slots {
-        if !wave64 || pairs.iter().any(|&(r, l)| r == reg && l + 1 == lane) || !slots.contains(&(reg, lane + 1)) {
+    let mut distinct: Vec<usize> = Vec::new();
+    for (idx, &(reg, lane)) in slots.iter().enumerate() {
+        if !wave64 || (lane > 0 && pairs.binary_search(&(reg, lane - 1)).is_ok()) {
             continue;
         }
-        let lower: Vec<usize> = (0..list.len()).filter(|&i| parks[i].is_some_and(|p| (p.1, p.3) == (reg, lane))).collect();
-        let upper = parks.iter().flatten().filter(|p| (p.1, p.3) == (reg, lane + 1)).count();
-        let partners: Vec<Option<usize>> = lower.iter().map(|&i| partner(i)).collect();
-        let mut distinct: Vec<usize> = partners.iter().flatten().copied().collect();
+        let Ok(upper_idx) = slots.binary_search(&(reg, lane + 1)) else {
+            continue;
+        };
+        let lower = &by_slot[idx];
+        let upper = by_slot[upper_idx].len();
+        if upper != lower.len() {
+            continue;
+        }
+        distinct.clear();
+        let mut all_paired = true;
+        for &i in lower {
+            let Some(p) = partner(i) else {
+                all_paired = false;
+                break;
+            };
+            distinct.push(p);
+        }
+        if !all_paired {
+            continue;
+        }
         distinct.sort_unstable();
         distinct.dedup();
-        if partners.iter().all(Option::is_some) && distinct.len() == lower.len() && upper == lower.len() {
+        if distinct.len() == lower.len() {
             pairs.push((reg, lane));
         }
     }
@@ -456,26 +481,30 @@ fn unspill(
         free[c] = !used[c];
     }
     free[past..255].fill(true);
-    let mut codes: Vec<((u8, u32), u8)> = Vec::new();
+    let mut slot_codes: Vec<Option<u8>> = vec![None; slots.len()];
     for &(reg, lane) in &pairs {
         let at = (108..123).chain((0..104).rev()).chain(past..254).find(|&c| free[c] && free[c + 1]);
         // Not enough spare codes: leave the program as it is.
         let Some(c) = at else { return Vec::new() };
         (free[c], free[c + 1]) = (false, false);
-        codes.push(((reg, lane), c as u8));
-        codes.push(((reg, lane + 1), c as u8 + 1));
+        if let Ok(idx) = slots.binary_search(&(reg, lane)) {
+            slot_codes[idx] = Some(c as u8);
+        }
+        if let Ok(idx) = slots.binary_search(&(reg, lane + 1)) {
+            slot_codes[idx] = Some(c as u8 + 1);
+        }
     }
-    for &slot in &slots {
-        if codes.iter().any(|c| c.0 == slot) {
+    for (idx, code) in slot_codes.iter_mut().enumerate() {
+        if code.is_some() {
             continue;
         }
         let Some(c) = (108..=123).chain((0..105).rev()).chain(past..255).find(|&c| free[c]) else {
             return Vec::new();
         };
         free[c] = false;
-        codes.push((slot, c as u8));
+        *code = Some(c as u8);
     }
-    let code_of = |reg: u8, lane: u32| codes.iter().find(|c| c.0 == (reg, lane)).map(|c| c.1);
+    let code_of = |reg: u8, lane: u32| slots.binary_search(&(reg, lane)).ok().and_then(|idx| slot_codes[idx]);
     let put = |list: &mut [gfx10::Instruction], i: usize, encoding, opcode: u16, word: u32| {
         list[i] = gfx10::Instruction {
             offset: list[i].offset,
@@ -495,7 +524,7 @@ fn unspill(
             continue;
         };
         let Some(slot) = code_of(reg, lane) else { return Vec::new() };
-        if pairs.contains(&(reg, lane)) {
+        if pairs.binary_search(&(reg, lane)).is_ok() {
             let Some(j) = partner(i) else { return Vec::new() };
             // A save moves the pair where its second half is saved; a
             // restore where its first half is restored.
@@ -503,7 +532,7 @@ fn unspill(
             let (dst, src) = if save { (slot, code) } else { (code, slot) };
             edits.push((at, Some((true, dst, src))));
             edits.push((gone, None));
-        } else if lane > 0 && pairs.contains(&(reg, lane - 1)) {
+        } else if lane > 0 && pairs.binary_search(&(reg, lane - 1)).is_ok() {
             // the upper half of a pair: moved with the lower
         } else {
             let (dst, src) = if save { (slot, code) } else { (code, slot) };
@@ -1128,7 +1157,13 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             for inst in &block.insts {
                 let name = inst.name();
                 let none = empty_mask(inst, &facts, EXEC);
-                let mut empty = vec![false; inst.writes.len()];
+                let mut stack_empty = [false; 8];
+                let mut heap_empty = if inst.writes.len() > 8 { vec![false; inst.writes.len()] } else { Vec::new() };
+                let empty: &mut [bool] = if inst.writes.len() <= 8 {
+                    &mut stack_empty[..inst.writes.len()]
+                } else {
+                    &mut heap_empty
+                };
                 let mut scc = None;
                 if matches!(name, "s_mov_b32" | "s_mov_b64")
                     && inst.reads.len() == inst.writes.len()
@@ -1150,7 +1185,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 } else if none && name.starts_with("v_cmp") {
                     empty.fill(true);
                 }
-                for (e, w) in empty.into_iter().zip(&inst.writes) {
+                for (&e, w) in empty.iter().zip(&inst.writes) {
                     set(&mut facts, w.1, e, if w.0 == Reg::Scc { scc } else { None });
                 }
             }
