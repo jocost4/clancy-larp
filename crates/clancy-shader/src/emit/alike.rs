@@ -391,17 +391,26 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
             _ => Vec::new(),
         })
         .collect();
+    let bool_cache: std::cell::RefCell<HashMap<Bool, Vec<Atom>>> = std::cell::RefCell::new(HashMap::new());
     loop {
         // the branches the whole wave takes one way, and where it stands together
-        let bool_alike = |a: &Alike, at: usize| {
-            branch_atoms[at].iter().all(|atom| match *atom {
+        let bool_alike = |a: &Alike, b: Bool, at: usize| {
+            let mut cache = bool_cache.borrow_mut();
+            let atoms = cache.entry(b).or_insert_with(|| st.bools.support(b));
+            atoms.iter().all(|atom| match *atom {
                 Atom::Uniform(v) | Atom::Lane(v) => a.holds(v, at),
                 _ => false,
             })
         };
         let together: Vec<bool> = (0..n)
             .map(|b| match st.exits[b] {
-                LaneExit::Branch { .. } => st.wide.contains(&b) || bool_alike(&a, b),
+                LaneExit::Branch { .. } => {
+                    st.wide.contains(&b)
+                        || branch_atoms[b].iter().all(|atom| match *atom {
+                            Atom::Uniform(v) | Atom::Lane(v) => a.holds(v, b),
+                            _ => false,
+                        })
+                }
                 _ => true,
             })
             .collect();

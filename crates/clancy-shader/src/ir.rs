@@ -1350,7 +1350,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 Reg::V(_) => false,
             };
             // (a join nothing reads shows no one the difference)
-            if !scalar || deep && !live.contains(&phi.value) {
+            if !scalar || deep && !is_live(&live, phi.value) {
                 continue;
             }
             let before: Vec<Value> =
