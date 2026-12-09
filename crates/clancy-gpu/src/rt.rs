@@ -1889,33 +1889,34 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
     }
     let (shown, titles_empty) = HEAP_SCRATCH.with(|cell| {
         let mut sc = cell.borrow_mut();
-        sc.entries.clear();
-        sc.stale.clear();
-        sc.unmade.clear();
-        sc.titles.clear();
+        let HeapScratch { entries, stale, unmade, titles } = &mut *sc;
+        entries.clear();
+        stale.clear();
+        unmade.clear();
+        titles.clear();
         if let Some(s) = heap_slots().as_ref() {
-            sc.entries.extend(s.by_handle.iter().map(|(&h, &(t, _))| (h, t)));
+            entries.extend(s.by_handle.iter().map(|(&h, &(t, _))| (h, t)));
         }
-        for &(h, t) in &sc.entries {
+        for &(h, t) in entries.iter() {
             if crate::descriptor::structure_view_at(h) != Some(t) {
-                sc.stale.push(h);
+                stale.push(h);
             }
         }
         let mut shown = 0usize;
         {
             let mut s_guard = heap_slots();
             let s = s_guard.get_or_insert_with(Slots::default);
-            for h in &sc.stale {
+            for h in stale.iter() {
             if let Some((_, Some(old))) = s.by_handle.remove(h) {
                 crate::host::retire(old);
             }
         }
             for (&h, (_, now)) in &s.by_handle {
                 if now.is_none() {
-                    sc.unmade.push(h);
+                    unmade.push(h);
                 }
             }
-            if sc.unmade.is_empty() {
+            if unmade.is_empty() {
                 for (title, now) in s.by_handle.values() {
                     if let Some(now) = now {
                         shown += 1;
@@ -1925,12 +1926,12 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
                             keep_holds(list, holds);
                         }
                     }
-                    sc.titles.insert(*title);
+                    titles.insert(*title);
                 }
             }
         }
-        if !sc.unmade.is_empty() {
-            for &handle in &sc.unmade {
+        if !unmade.is_empty() {
+            for &handle in unmade.iter() {
         crate::descriptor::remake(handle, crate::descriptor::host::By::Write);
     }
     if let Some(s) = heap_slots().as_ref() {
@@ -1943,14 +1944,14 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
                     keep_holds(list, holds);
                 }
             }
-                    sc.titles.insert(*title);
+                    titles.insert(*title);
                 }
         }
     }
-        if !sc.titles.is_empty()
+        if !titles.is_empty()
             && let Some(m) = map_read().as_ref()
         {
-            for title in &sc.titles {
+            for title in titles.iter() {
             if let Some(s) = m.get(title).filter(|s| s.top) {
                 list.keep(&s.resource);
                 keep_span(list, &s.span);
@@ -1960,7 +1961,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
             }
         }
     }
-        (shown, sc.titles.is_empty())
+        (shown, titles.is_empty())
     });
     let _ = titles_empty;
     if shown == 0 {
