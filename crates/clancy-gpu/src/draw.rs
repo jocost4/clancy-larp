@@ -478,9 +478,9 @@ pub(crate) struct State {
     /// What stands in a list's place while [`State::stand`] has it: a list
     /// is taken out and put back by its pointer, at every bind of a table.
     lent: Option<Box<Built>>,
-    /// Single dynamic slots the list took and has not used yet, and the
-    /// title heap they are of.
-    singles: (usize, Vec<u32>),
+    /// Single dynamic slots the list took and has not used yet:
+    /// `(heap_key, next_slot, remaining)`.
+    singles: (usize, u32, u32),
     /// The raw view of each scratch chunk that holds lists, by the title
     /// heap and the chunk's buffer: its dynamic slot; under chunk 0, the
     /// slot that reads zeros for null constant views
@@ -860,7 +860,7 @@ impl State {
             }
         }
         crate::host::Reuse::reuse(&mut self.persistent);
-        self.singles.1.clear();
+        self.singles.2 = 0;
         self.list_views.clear();
         self.tables_gone = true;
     }
@@ -2598,8 +2598,7 @@ impl State {
         if let Some(b) = lent.as_mut() {
             b.reuse();
         }
-        singles.0 = 0;
-        singles.1.reuse();
+        *singles = (0, 0, 0);
         list_views.reuse();
         *tables_gone = false;
         upload_blocks.reuse();
@@ -3345,12 +3344,12 @@ impl State {
             // without is asked again by the next draw).
             let mut whole = true;
             let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
-            let mut count = 0;
-            for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
-                if slots & 1 << slot == 0 {
-                    continue;
-                }
-                count = slot + 1;
+            let count = if slots == 0 { 0 } else { (32 - slots.leading_zeros()) as usize };
+            let mut mask = slots;
+            while mask != 0 {
+                let slot = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let v = self.vertex[slot];
                 if v.address == 0 || v.size == 0 {
                     continue;
                 }
@@ -3359,7 +3358,7 @@ impl State {
                     continue;
                 };
                 shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
-                *view = D3D12_VERTEX_BUFFER_VIEW {
+                views[slot] = D3D12_VERTEX_BUFFER_VIEW {
                     BufferLocation: shadow.gpu(v.address),
                     SizeInBytes: v.size,
                     StrideInBytes: v.stride,
@@ -6520,9 +6519,12 @@ impl State {
     /// list's other dynamic slots until its submission has run.
     fn single(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap) -> Option<u32> {
         if self.singles.0 != heap_key {
-            self.singles = (heap_key, Vec::new());
+            self.singles = (heap_key, 0, 0);
         }
-        if let Some(index) = self.singles.1.pop() {
+        if self.singles.2 > 0 {
+            let index = self.singles.1;
+            self.singles.1 += 1;
+            self.singles.2 -= 1;
             return Some(index);
         }
         let (first, n) = match host.dynamic(SINGLES_AT_ONCE) {
@@ -6532,7 +6534,8 @@ impl State {
         self.dynamic.push((heap_key, first, n));
         #[cfg(feature = "diagnostics")]
         crate::descriptor::host::drawstat::add(crate::descriptor::host::drawstat::LIST_SINGLES, u64::from(n));
-        self.singles.1.extend((first + 1..first + n).rev());
+        self.singles.1 = first + 1;
+        self.singles.2 = n - 1;
         Some(first)
     }
 

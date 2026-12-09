@@ -1877,31 +1877,62 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
     }
     list.note_rt_read();
     H[H_DISPATCHES].fetch_add(1, Ordering::Relaxed);
-    // A slot the title wrote with another view since is let go of here.
-    let entries: Vec<(u64, u64)> = heap_slots()
-        .as_ref()
-        .map(|s| s.by_handle.iter().map(|(&h, &(t, _))| (h, t)).collect())
-        .unwrap_or_default();
-    let stale: Vec<u64> = entries
-        .iter()
-        .filter(|&&(h, t)| crate::descriptor::structure_view_at(h) != Some(t))
-        .map(|&(h, _)| h)
-        .collect();
-    let unmade: Vec<u64> = {
-        let mut s = heap_slots();
-        let s = s.get_or_insert_with(Slots::default);
-        for h in &stale {
+    #[derive(Default)]
+    struct HeapScratch {
+        entries: Vec<(u64, u64)>,
+        stale: Vec<u64>,
+        unmade: Vec<u64>,
+        titles: crate::host::FastSet<u64>,
+    }
+    thread_local! {
+        static HEAP_SCRATCH: std::cell::RefCell<HeapScratch> = std::cell::RefCell::new(HeapScratch::default());
+    }
+    let (shown, titles_empty) = HEAP_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        sc.entries.clear();
+        sc.stale.clear();
+        sc.unmade.clear();
+        sc.titles.clear();
+        if let Some(s) = heap_slots().as_ref() {
+            sc.entries.extend(s.by_handle.iter().map(|(&h, &(t, _))| (h, t)));
+        }
+        for &(h, t) in &sc.entries {
+            if crate::descriptor::structure_view_at(h) != Some(t) {
+                sc.stale.push(h);
+            }
+        }
+        let mut shown = 0usize;
+        {
+            let mut s_guard = heap_slots();
+            let s = s_guard.get_or_insert_with(Slots::default);
+            for h in &sc.stale {
             if let Some((_, Some(old))) = s.by_handle.remove(h) {
                 crate::host::retire(old);
             }
         }
-        s.by_handle.iter().filter(|(_, (_, now))| now.is_none()).map(|(&h, _)| h).collect()
-    };
-    for handle in unmade {
+            for (&h, (_, now)) in &s.by_handle {
+                if now.is_none() {
+                    sc.unmade.push(h);
+                }
+            }
+            if sc.unmade.is_empty() {
+                for (title, now) in s.by_handle.values() {
+                    if let Some(now) = now {
+                        shown += 1;
+                        list.keep(&now.resource);
+                        keep_span(list, &now.span);
+                        if let Some(holds) = &now.holds {
+                            keep_holds(list, holds);
+                        }
+                    }
+                    sc.titles.insert(*title);
+                }
+            }
+        }
+        if !sc.unmade.is_empty() {
+            for &handle in &sc.unmade {
         crate::descriptor::remake(handle, crate::descriptor::host::By::Write);
     }
-    let mut titles: crate::host::FastSet<u64> = crate::host::FastSet::default();
-    let mut shown = 0usize;
     if let Some(s) = heap_slots().as_ref() {
         for (title, now) in s.by_handle.values() {
             if let Some(now) = now {
@@ -1912,11 +1943,14 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
                     keep_holds(list, holds);
                 }
             }
-            titles.insert(*title);
+                    sc.titles.insert(*title);
+                }
         }
     }
-    if let Some(m) = map_read().as_ref() {
-        for title in &titles {
+        if !sc.titles.is_empty()
+            && let Some(m) = map_read().as_ref()
+        {
+            for title in &sc.titles {
             if let Some(s) = m.get(title).filter(|s| s.top) {
                 list.keep(&s.resource);
                 keep_span(list, &s.span);
@@ -1926,6 +1960,9 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
             }
         }
     }
+        (shown, sc.titles.is_empty())
+    });
+    let _ = titles_empty;
     if shown == 0 {
         H[H_NONE_SHOWN].fetch_add(1, Ordering::Relaxed);
         static ONCE: std::sync::Once = std::sync::Once::new();

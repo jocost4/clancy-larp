@@ -1172,19 +1172,13 @@ pub(crate) fn opening(ranges: impl Iterator<Item = (usize, usize)>) {
     for &(at, len) in &ranges {
         crate::finals::written(at, len, true);
     }
-    let ranges = ranges.into_iter();
-    // The byte ranges whose guarded blocks are opened.
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    for (at, len) in ranges {
-        spans.push((at, at.saturating_add(len)));
-    }
     let mut g = guards();
     // Every opening under one hold (a block taken off the guards here is
     // read-only until `open_blocks` below, and a write to it meanwhile must
     // find the lock held).
     let mut to_open = Vec::new();
-    for (a, b) in spans {
-        open_into(&mut g, a, b, &mut to_open);
+    for (at, len) in ranges {
+        open_into(&mut g, at, at.saturating_add(len), &mut to_open);
     }
     open_blocks(to_open);
 }
