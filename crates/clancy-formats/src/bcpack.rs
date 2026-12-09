@@ -536,10 +536,16 @@ fn references(s: &[u8], paired: bool) -> (usize, usize) {
     (usize::from(ix.wrapping_add(delta)), usize::from(ix))
 }
 
-/// Two 4-bit symbols, the first on the even bits.
+/// Two 4-bit symbols, the first on the even bits (SWAR Morton interleave).
+#[inline]
 fn interleave(a: u8, b: u8) -> u8 {
-    let spread = |v: u8| (0..4).fold(0, |acc, k| acc | (v >> k & 1) << (2 * k));
-    spread(a) | spread(b) << 1
+    let mut xa = a & 0x0f;
+    xa = (xa | (xa << 2)) & 0x33;
+    xa = (xa | (xa << 1)) & 0x55;
+    let mut xb = b & 0x0f;
+    xb = (xb | (xb << 2)) & 0x33;
+    xb = (xb | (xb << 1)) & 0x55;
+    xa | (xb << 1)
 }
 
 /// Block `i`'s reference `r`: 0 none, else `r` blocks back, before the first
@@ -564,21 +570,28 @@ fn zz(v: u8, bits: u32) -> u8 {
     ((v >> 1) ^ if v & 1 != 0 { mask } else { 0 }) & mask
 }
 
-/// Element widths of the plain formats' endpoints and indices.
+/// Element widths and precomputed bitmasks of the plain formats' endpoints and indices.
 struct Widths {
-    ep: [u8; 8],
-    ix: [u8; 32],
+    ep_mask: [u8; 8],
+    ix_mask: [u8; 32],
     paired: bool,
 }
 
 const fn widths(ep: [u8; 8], ix3: usize, ix2: usize, paired: bool) -> Widths {
-    let mut ix = [0; 32];
+    let mut ep_mask = [0u8; 8];
     let mut k = 0;
-    while k < ix3 + ix2 {
-        ix[k] = if k < ix3 { 3 } else { 2 };
+    while k < 8 {
+        ep_mask[k] = ((1u16 << ep[k]) - 1) as u8;
         k += 1;
     }
-    Widths { ep, ix, paired }
+    let mut ix_mask = [0u8; 32];
+    let mut k = 0;
+    while k < ix3 + ix2 {
+        let bits = if k < ix3 { 3 } else { 2 };
+        ix_mask[k] = (1u8 << bits) - 1;
+        k += 1;
+    }
+    Widths { ep_mask, ix_mask, paired }
 }
 
 const BC1: Widths = widths([5, 6, 5, 5, 6, 5, 0, 0], 0, 16, false);
@@ -605,11 +618,11 @@ fn plain<'a>(
             .ok_or(Error("index reference past the dictionary"))?
             .ix;
         let mut v = residual(s);
-        for ((v, r), bits) in v.ep.iter_mut().zip(ep_ref).zip(w.ep) {
-            *v = v.wrapping_add(*r) & ((1u16 << bits) - 1) as u8;
+        for ((v, r), mask) in v.ep.iter_mut().zip(ep_ref).zip(w.ep_mask) {
+            *v = v.wrapping_add(*r) & mask;
         }
-        for ((v, r), bits) in v.ix.iter_mut().zip(ix_ref).zip(w.ix) {
-            *v = v.wrapping_add(*r) & ((1u8 << bits) - 1);
+        for ((v, r), mask) in v.ix.iter_mut().zip(ix_ref).zip(w.ix_mask) {
+            *v = v.wrapping_add(*r) & mask;
         }
         history[i % HISTORY] = v;
         pack(&v, block);
@@ -724,9 +737,15 @@ fn bc5_pack(v: &Plain, out: &mut [u8]) {
     bc4_alpha(v.ep[2], v.ep[3], &v.ix[16..], &mut out[8..]);
 }
 
-/// A byte's even and odd bits as two zigzag-coded 4-bit residuals.
+/// A byte's even and odd bits as two zigzag-coded 4-bit residuals (SWAR deinterleave).
+#[inline]
 fn nibbles(b: u8, odd_first: bool) -> [i16; 2] {
-    let half = |v: u8| (0..4).fold(0u8, |acc, k| acc | (v >> (2 * k) & 1) << k);
+    #[inline]
+    fn half(v: u8) -> u8 {
+        let mut x = v & 0x55;
+        x = (x | (x >> 1)) & 0x33;
+        (x | (x >> 2)) & 0x0f
+    }
     let z = |u: u8| i16::from(u >> 1) ^ -i16::from(u & 1);
     let (even, odd) = (z(half(b)), z(half(b >> 1)));
     if odd_first { [odd, even] } else { [even, odd] }
