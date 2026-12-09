@@ -988,6 +988,8 @@ struct Arena {
 #[derive(Default)]
 struct Queue {
     uploads: Vec<Pending>,
+    /// Indices into `uploads` keyed by `late.address` for O(log N + K) range drops in `release`.
+    uploads_by_addr: BTreeMap<u64, Vec<usize>>,
     /// Title slots the events wrote, to make at the drain.
     mirrors: Vec<u64>,
     /// Title slots to make null at the drain if their host slot still shows
@@ -999,6 +1001,15 @@ struct Queue {
     /// Uploads into title texture objects' host copies (the video planes),
     /// in event order, their bytes taken at the event ([`take_objects`]).
     objects: Vec<ObjectUpload>,
+}
+
+impl Queue {
+    fn push_upload(&mut self, pending: Pending) {
+        let idx = self.uploads.len();
+        let addr = pending.late.address;
+        self.uploads.push(pending);
+        self.uploads_by_addr.entry(addr).or_default().push(idx);
+    }
 }
 // SAFETY: D3D12 objects are free-threaded; the arena's mapping is written
 // only by the thread that cut the piece.
@@ -1413,7 +1424,7 @@ pub(crate) fn placed(view: &View) {
         // Under the registry's lock: the queue's order is the registry's.
         hosted.queued.fetch_add(1, Relaxed);
         let late = Late::new(hosted, shape, address);
-        with_queue(|q| q.uploads.push(Pending { late: late.clone(), frame }));
+        with_queue(|q| q.push_upload(Pending { late: late.clone(), frame }));
         let _zone = clancy_tracy::zone!("texture events: the placement handed to the reader");
         send_late(&late);
     });
@@ -2641,7 +2652,13 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
             // Before the memory goes: a read of it that has not ended is
             // thrown away (`read_late`), and none starts.
             let mut freed = 0;
-            for p in q.uploads.iter().filter(|p| (start..end).contains(&p.late.address)) {
+            let hit_addrs: Vec<u64> = q.uploads_by_addr.range(start..end).map(|(&a, _)| a).collect();
+            for addr in hit_addrs {
+                let Some(indices) = q.uploads_by_addr.remove(&addr) else {
+                    continue;
+                };
+                for idx in indices {
+                    let p = &q.uploads[idx];
                 let mut state = p.late.state();
                 match std::mem::replace(&mut *state, Bytes::Dropped) {
                     Bytes::Dropped => continue,
@@ -2651,6 +2668,7 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
                 drop(state);
                 p.late.settled.notify_all();
                 add(DROPPED, 1);
+            }
             }
             q.bytes = q.bytes.saturating_sub(freed);
             q.unbind.extend(unbind);
@@ -2688,7 +2706,7 @@ pub(crate) fn ours(at: usize, len: usize) {
                     );
                     e.hosted.queued.fetch_add(1, Relaxed);
                     // (Read at the drain, after the write.)
-                    q.uploads.push(Pending {
+                    q.push_upload(Pending {
                         late: Late::new(e.hosted.clone(), e.shape.clone(), a),
                         frame: crate::frame::current(),
                     });
@@ -3652,6 +3670,7 @@ pub(crate) fn take() -> Option<Drained> {
                 return Some(None);
             }
             q.bytes = 0;
+            q.uploads_by_addr.clear();
             Some(Some((std::mem::take(&mut q.uploads), std::mem::take(&mut q.mirrors), std::mem::take(&mut q.unbind))))
         });
         match taken {
