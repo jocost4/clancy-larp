@@ -161,9 +161,23 @@ struct State {
     /// Results not yet dequeued, per stream.
     queued: Vec<u32>,
     /// One per command, in command order; empty until the command has run.
-    results: VecDeque<Arc<OnceLock<ApuResult>>>,
+    results: VecDeque<ResultSlot>,
     commands: u32,
     dequeued: u32,
+}
+
+enum ResultSlot {
+    Ready(ApuResult),
+    Pending(Arc<OnceLock<ApuResult>>),
+}
+
+impl ResultSlot {
+    fn get(&self) -> Option<&ApuResult> {
+        match self {
+            Self::Ready(r) => Some(r),
+            Self::Pending(cell) => cell.get(),
+        }
+    }
 }
 
 fn lock(c: &Connection) -> std::sync::MutexGuard<'_, State> {
@@ -439,13 +453,13 @@ pub extern "system" fn XApuEnqueueCommand(
         // over under the queue's lock, so a stream's commands reach its
         // thread in the order of their results.
         let result = Arc::new(OnceLock::new());
-        state.results.push_back(Arc::clone(&result));
+        state.results.push_back(ResultSlot::Pending(Arc::clone(&result)));
         connection.in_flight.fetch_add(1, Ordering::AcqRel);
         hand_over(Job { connection: std::ptr::from_ref(connection), id, command, result });
         return S_OK;
     }
     let result = execute(connection, id, command);
-    state.results.push_back(Arc::new(OnceLock::from(result)));
+    state.results.push_back(ResultSlot::Ready(result));
     if id.options & SIGNAL != 0 && !connection.event.is_null() {
         // SAFETY: our event.
         unsafe { SetEvent(connection.event) };
@@ -655,7 +669,7 @@ impl Stream {
 
         let chunk = connection.chunk;
         let deinterleaved = connection.options & DEINTERLEAVED_OUTPUT != 0 && channels == 2;
-        let ready = converter.output.len() / channels;
+        let ready = converter.output_len() / channels;
         let flush = command.id.options & FLUSH != 0;
         let mut give = if ready >= chunk { chunk } else if flush { ready } else { 0 };
         // Room: a deinterleaved output has its second channel at `chunk`.
@@ -666,19 +680,25 @@ impl Stream {
         // aligned.
         let write = |at: usize, v: f32| unsafe { output.add(at * 4).cast::<[u8; 4]>().write_unaligned(v.to_le_bytes()) };
         if deinterleaved {
-            let mut out = converter.output.drain(..give * 2);
-            for i in 0..give {
-                if let (Some(l), Some(r)) = (out.next(), out.next()) {
-                    write(i, l);
-                    write(chunk + i, r);
-                }
+            let out = &converter.output_slice()[..give * 2];
+            for (i, pair) in out.chunks_exact(2).enumerate() {
+                write(i, pair[0]);
+                write(chunk + i, pair[1]);
             }
         } else {
-            for (i, sample) in converter.output.drain(..give * channels).enumerate() {
+            let out = &converter.output_slice()[..give * channels];
+            #[cfg(target_endian = "little")]
+            unsafe {
+                // SAFETY: `give * channels * 4 <= output_length` and `out` is contiguous `f32`s.
+                std::ptr::copy_nonoverlapping(out.as_ptr().cast::<u8>(), output, give * channels * 4);
+            }
+            #[cfg(not(target_endian = "little"))]
+            for (i, &sample) in out.iter().enumerate() {
                 write(i, sample);
             }
         }
-        let left = converter.output.len() / channels;
+        converter.consume_output(give * channels);
+        let left = converter.output_len() / channels;
         result.frames = give as u32;
         result.output_length = match (give, deinterleaved) {
             (0, _) => 0,
@@ -715,8 +735,9 @@ struct Converter {
     input: Vec<f32>,
     input_head: usize,
     pos: f64,
-    /// Converted frames not given out yet (interleaved).
-    output: VecDeque<f32>,
+    /// Converted frames not given out yet (interleaved, starting at `output_head`).
+    output: Vec<f32>,
+    output_head: usize,
 }
 
 impl Converter {
@@ -729,7 +750,8 @@ impl Converter {
             input: Vec::new(),
             input_head: 0,
             pos: 0.0,
-            output: VecDeque::new(),
+            output: Vec::new(),
+            output_head: 0,
         }
     }
 
@@ -739,6 +761,28 @@ impl Converter {
         self.input_head = 0;
         self.pos = 0.0;
         self.output.clear();
+        self.output_head = 0;
+    }
+
+    fn output_len(&self) -> usize {
+        self.output.len() - self.output_head
+    }
+
+    fn output_slice(&self) -> &[f32] {
+        &self.output[self.output_head..]
+    }
+
+    fn consume_output(&mut self, count: usize) {
+        self.output_head += count;
+        let remaining = self.output.len() - self.output_head;
+        if remaining == 0 {
+            self.output.clear();
+            self.output_head = 0;
+        } else if self.output_head * 2 >= self.output.len() {
+            self.output.copy_within(self.output_head.., 0);
+            self.output.truncate(remaining);
+            self.output_head = 0;
+        }
     }
 
     fn input_frames(&self) -> usize {
@@ -754,12 +798,17 @@ impl Converter {
         let frames = active.len() / channels;
         let target = if target.is_finite() { target.clamp(*PITCHES.start(), *PITCHES.end()) } else { self.pitch };
         let ramp = ramp.abs();
+        if (self.pos as usize) + 1 < frames {
+            let min_pitch = self.pitch.min(target).max(*PITCHES.start());
+            let est = (((frames - 1) as f64 - self.pos) / f64::from(min_pitch)).ceil().max(1.0) as usize;
+            self.output.reserve(est.min(frames * 8) * channels);
+        }
         while (self.pos as usize) + 1 < frames {
             let i = self.pos as usize;
             let t = (self.pos - i as f64) as f32;
             for c in 0..channels {
                 let (a, b) = (active[i * channels + c], active[(i + 1) * channels + c]);
-                self.output.push_back(a + (b - a) * t);
+                self.output.push(a + (b - a) * t);
             }
             self.pos += f64::from(self.pitch);
             // No ramp: straight to the target.
