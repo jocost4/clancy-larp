@@ -6185,15 +6185,13 @@ fn plan_card_order(runs: &[&HostList]) {
         if line.written.is_empty() {
             return;
         }
-        let mut owners: Vec<(usize, Arc<crate::shadow::Shadow>)> = Vec::new();
+        let mut owners: FastMap<usize, Arc<crate::shadow::Shadow>> = FastMap::default();
         for item in &line.line {
             if let Late::Run(flight) = item {
                 // (Closed ranges count as the copy's they came from.)
                 for shadow in flight.back.iter().map(|(s, _)| s).chain(flight.closed.iter().map(|(_, _, from)| from)) {
                     let key = Arc::as_ptr(shadow) as usize;
-                    if !owners.iter().any(|o| o.0 == key) {
-                        owners.push((key, shadow.clone()));
-                    }
+                    owners.entry(key).or_insert_with(|| shadow.clone());
                 }
             }
         }
@@ -6260,10 +6258,68 @@ fn plan_card_order(runs: &[&HostList]) {
         let met = items.iter().filter(|t| t.kind == 1 && any_written(t.from, t.to)).count();
         FILL_LATE[3].fetch_add(met as u64, Ordering::Relaxed);
     }
+    struct SpanIndex {
+        entries: Vec<(usize, usize, usize, usize)>,
+    }
+    impl SpanIndex {
+        fn build(iter: impl Iterator<Item = (usize, usize, usize)>) -> Self {
+            let mut entries: Vec<(usize, usize, usize, usize)> = iter
+                .filter(|&(s, e, _)| s < e)
+                .map(|(s, e, v)| (s, e, v, e))
+                .collect();
+            entries.sort_unstable_by_key(|&(s, _, v, _)| (s, v));
+            let mut max_end = 0usize;
+            for entry in &mut entries {
+                max_end = max_end.max(entry.1);
+                entry.3 = max_end;
+            }
+            Self { entries }
+        }
+        fn for_each_overlap(&self, from: usize, to: usize, mut f: impl FnMut(usize, usize, usize) -> bool) {
+            if from >= to || self.entries.is_empty() {
+                return;
+            }
+            let upper = self.entries.partition_point(|&(s, _, _, _)| s < to);
+            for &(s, e, v, prefix_max) in self.entries[..upper].iter().rev() {
+                if prefix_max <= from {
+                    break;
+                }
+                if e > from && !f(s, e, v) {
+                    break;
+                }
+            }
+        }
+    }
+    let by_copy_idx = SpanIndex::build(by_copy.iter().map(|&(o, a, b)| (a, b, o)));
+    let copy_indices = if copy_late() && card && items.iter().any(|t| t.kind == 0) {
+        Some((
+            SpanIndex::build(
+                items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, u)| u.kind == 0)
+                    .map(|(m, u)| (u.src, u.src + (u.to - u.from), m)),
+            ),
+            SpanIndex::build(items.iter().enumerate().map(|(m, u)| (u.from, u.to, m))),
+        ))
+    } else {
+        None
+    };
     let one_owner = |from: usize, to: usize| -> Option<usize> {
-        let mut owners = by_copy.iter().filter(|&&(_, a, b)| a < to && from < b).map(|&(o, _, _)| o);
-        let first = owners.next()?;
-        owners.all(|o| o == first).then_some(first)
+        let mut first: Option<usize> = None;
+        let mut same = true;
+        by_copy_idx.for_each_overlap(from, to, |_, _, o| {
+            match first {
+                None => first = Some(o),
+                Some(f) if f != o => {
+                    same = false;
+                    return false;
+                }
+                _ => {}
+            }
+            true
+        });
+        if same { first } else { None }
     };
     // (Not the fed heap: the layer puts no copy of its own into it.)
     let usable = |c: &crate::shadow::Shadow, from: usize, len: usize| {
@@ -6274,16 +6330,10 @@ fn plan_card_order(runs: &[&HostList]) {
     let mut plan: FastMap<usize, Planned> = PLANNED.with(|p| std::mem::take(&mut *p.borrow_mut()));
     // The buffers the card copies read and write: one list does them all,
     // and a buffer is not both (each stays in one state there).
-    let mut reads: Vec<usize> = Vec::new();
-    let mut writes: Vec<usize> = Vec::new();
-    fn take(reads: &mut Vec<usize>, writes: &mut Vec<usize>, from: &[usize], to: usize) -> bool {
-        if from.iter().any(|f| writes.contains(f) || *f == to) || reads.contains(&to) {
-            return false;
-        }
-        reads.extend(from.iter().copied());
-        writes.push(to);
-        true
-    }
+    let mut reads: FastSet<usize> = FastSet::default();
+    let mut writes: FastSet<usize> = FastSet::default();
+    let mut hits: Vec<usize> = Vec::new();
+    let mut overlaps: Vec<(usize, usize, usize)> = Vec::new();
     for (n, t) in items.iter().enumerate() {
         match t.kind {
             1 if fill_late() => {
@@ -6321,7 +6371,16 @@ fn plan_card_order(runs: &[&HostList]) {
                     if !usable(&source, src, len) || !usable(&dest, dst, len) || key(&source) == key(&dest) {
                         return Err("the fed heap's copy, too short, or the same copy");
                     }
-                    if by_copy.iter().any(|&(o, a, b)| a < src + len && src < b && o != key(&source)) {
+                    let src_key = key(&source);
+                    let mut other_writes = false;
+                    by_copy_idx.for_each_overlap(src, src + len, |_, _, o| {
+                        if o != src_key {
+                            other_writes = true;
+                            return false;
+                        }
+                        true
+                    });
+                    if other_writes {
                         return Err("another copy's shaders write its source");
                     }
                     // The other steps over the destination's bytes. One before
@@ -6333,17 +6392,31 @@ fn plan_card_order(runs: &[&HostList]) {
                     // memory before that refresh read it); anything else
                     // after it that reads them, and anything that writes
                     // them, keeps the settle.
-                    let mut extra: Vec<(Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
-                    for (m, u) in items.iter().enumerate() {
-                        if m == n {
-                            continue;
+                    let (copy_reads_idx, item_spans_idx) = copy_indices.as_ref().unwrap();
+                    let mut read_after = false;
+                    copy_reads_idx.for_each_overlap(dst, dst + len, |_, _, m| {
+                        if m > n {
+                            read_after = true;
+                            return false;
                         }
-                        if m > n && u.kind == 0 && u.src < dst + len && dst < u.src + (u.to - u.from) {
+                        true
+                    });
+                    if read_after {
                             return Err("another title buffer copy after it reads its destination");
                         }
-                        if !(u.from < dst + len && dst < u.to) {
-                            continue;
+                    hits.clear();
+                    item_spans_idx.for_each_overlap(dst, dst + len, |_, _, m| {
+                        if m != n {
+                            hits.push(m);
                         }
+                        true
+                    });
+                    if hits.len() > 1 {
+                        hits.sort_unstable();
+                    }
+                    let mut extra: Vec<(Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
+                    for &m in &hits {
+                        let u = &items[m];
                         match (u.kind, u.shadow_ptr) {
                             (2 | 4, c_ptr) if c_ptr != 0 && c_ptr == key(&dest) => {}
                             // (Not a fill the plan may take to the card: that
@@ -6377,12 +6450,21 @@ fn plan_card_order(runs: &[&HostList]) {
                     }
                     // One list does the card copies: the source is read
                     // there, each destination written, none both.
-                    let tos: Vec<usize> = std::iter::once(key(&dest)).chain(extra.iter().map(|e| key(&e.0))).collect();
-                    if tos.iter().any(|&to| to == key(&source) || reads.contains(&to)) || writes.contains(&key(&source)) {
+                    let dest_key = key(&dest);
+                    let conflict = dest_key == src_key
+                        || reads.contains(&dest_key)
+                        || writes.contains(&src_key)
+                        || extra.iter().any(|e| {
+                            let to = key(&e.0);
+                            to == src_key || reads.contains(&to)
+                        });
+                    if conflict {
                         return Err("its copies meet another card copy of the list");
                     }
-                    for &to in &tos {
-                        take(&mut reads, &mut writes, &[key(&source)], to);
+                    reads.insert(src_key);
+                    writes.insert(dest_key);
+                    for e in &extra {
+                        writes.insert(key(&e.0));
                     }
                     Ok(Planned::Copy(source, dest, src, len, extra))
                 })();
@@ -6418,15 +6500,29 @@ fn plan_card_order(runs: &[&HostList]) {
                     // CPU writes nothing there that the card copy wrote.
                     let mut pieces = Vec::new();
                     let mut sources = Vec::new();
-                    for &(o, a, b) in by_copy.iter().filter(|&&(o, a, b)| o != mine && a < to && from < b) {
-                        let (a, b) = (a.max(from), b.min(to));
+                    overlaps.clear();
+                    by_copy_idx.for_each_overlap(from, to, |a, b, o| {
+                        if o != mine {
+                            overlaps.push((a.max(from), b.min(to), o));
+                        }
+                        true
+                    });
+                    for &(a, b, o) in &overlaps {
                         if o == 0 {
                             return Err("a read-back writes those bytes");
                         }
-                        if by_copy.iter().any(|&(p, c, d)| p != o && c < b && a < d) {
+                        let mut two_writers = false;
+                        by_copy_idx.for_each_overlap(a, b, |_, _, p| {
+                            if p != o {
+                                two_writers = true;
+                                return false;
+                            }
+                            true
+                        });
+                        if two_writers {
                             return Err("two copies' shaders write the same bytes");
                         }
-                        let source = owners.iter().find(|w| w.0 == o).map(|w| w.1.clone()).ok_or("the writing flight is being landed")?;
+                        let source = owners.get(&o).cloned().ok_or("the writing flight is being landed")?;
                         if !usable(&source, a, b - a) || !usable(&copy, a, b - a) {
                             return Err("the fed heap's copy, or too short");
                         }
@@ -6436,9 +6532,11 @@ fn plan_card_order(runs: &[&HostList]) {
                         sources.push(o);
                         pieces.push((source, a, b));
                     }
-                    if !take(&mut reads, &mut writes, &sources, mine) {
+                    if sources.iter().any(|f| writes.contains(f) || *f == mine) || reads.contains(&mine) {
                         return Err("its copies meet another card copy of the list");
                     }
+                    reads.extend(sources.iter().copied());
+                    writes.insert(mine);
                     Ok(Planned::Refresh(pieces))
                 })();
                 #[cfg(feature = "diagnostics")]
