@@ -142,9 +142,9 @@ struct Pairing<'m> {
     /// Per block: the block whose per-lane branch opens the region holding it.
     head: Vec<Option<usize>>,
     /// Per such opening block: where its region joins.
-    join: HashMap<usize, usize>,
+    join: Vec<Option<usize>>,
     /// The joins.
-    joins: HashSet<usize>,
+    joins: Vec<bool>,
     /// The two lanes' values of an instruction, where they are not the instruction itself.
     map: HashMap<u32, [V; 2]>,
     /// The ballots of the first and of the second lanes, by the 64-lane ballot.
@@ -206,16 +206,17 @@ impl Module {
         // values and the values joined behind it vary, which can make more branches per-lane.
         let mut var = vec![false; count];
         let mut head: Vec<Option<usize>> = vec![None; n];
-        let mut join: HashMap<usize, usize> = HashMap::new();
+        let mut join: Vec<Option<usize>> = vec![None; n];
+        let mut joins: Vec<bool> = vec![false; n];
+        let mut was: Vec<Option<usize>> = Vec::with_capacity(n);
         loop {
             let mut changed = false;
             // values
             loop {
                 let mut more = false;
-                let joins: HashSet<usize> = join.values().copied().collect();
                 for &b in &rpo {
                     let regional = head[b].is_some();
-                    let joined = joins.contains(&b);
+                    let joined = joins[b];
                     for (k, &i) in self.blocks[b].phis.iter().chain(&self.blocks[b].body).enumerate() {
                         if var[i as usize] {
                             continue;
@@ -248,9 +249,11 @@ impl Module {
                 }
             }
             // regions, anew: outermost first (a region holds the per-lane branches inside it)
-            let was = join.clone();
+            was.clear();
+            was.extend_from_slice(&join);
             head.fill(None);
-            join.clear();
+            join.fill(None);
+            joins.fill(false);
             for &h in &rpo {
                 if head[h].is_some() {
                     continue;
@@ -286,7 +289,8 @@ impl Module {
                 if !preds[j].iter().all(|&p| inside(p)) {
                     return Err(JOINED);
                 }
-                join.insert(h, j);
+                join[h] = Some(j);
+                joins[j] = true;
             }
             if !changed && was == join {
                 break;
@@ -412,7 +416,6 @@ impl Module {
         let flat_a = self.make(&mut pro, i32t, Op::Bin(Bin::Add, base, lane_a));
         let flat_b = self.make(&mut pro, i32t, Op::Bin(Bin::Add, flat_a, k32));
 
-        let joins = join.values().copied().collect();
         let mut p = Pairing {
             m: self,
             var,
@@ -568,7 +571,7 @@ impl Pairing<'_> {
     /// One block all 64 lanes run together, starting with `out`; and, when its branch is one
     /// each lane takes for itself, the region behind it.
     fn block(&mut self, b: usize, mut out: Vec<u32>) -> Result<(), Why> {
-        if !self.joins.contains(&b) {
+        if !self.joins[b] {
             // (a join's phis were made per lane with its region)
             let mut phis = Vec::new();
             for i in std::mem::take(&mut self.m.blocks[b].phis) {
@@ -588,7 +591,7 @@ impl Pairing<'_> {
         }
         self.m.blocks[b].body = out;
         if let Some(Term::CondBr(c, t, f)) = self.m.blocks[b].term {
-            match self.join.get(&b).copied() {
+            match self.join[b] {
                 Some(j) => self.region(b, j, c, t, f),
                 None => self.m.blocks[b].term = Some(Term::CondBr(self.at(c, 0), t, f)),
             }

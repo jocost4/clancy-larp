@@ -385,17 +385,23 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
         all: vec![true; n],
         own: own_reads.to_vec(),
     };
+    let branch_atoms: Vec<Vec<Atom>> = (0..n)
+        .map(|b| match st.exits[b] {
+            LaneExit::Branch { when, .. } if !st.wide.contains(&b) => st.bools.support(when),
+            _ => Vec::new(),
+        })
+        .collect();
     loop {
         // the branches the whole wave takes one way, and where it stands together
-        let bool_alike = |a: &Alike, b: Bool, at: usize| {
-            st.bools.support(b).iter().all(|atom| match *atom {
+        let bool_alike = |a: &Alike, at: usize| {
+            branch_atoms[at].iter().all(|atom| match *atom {
                 Atom::Uniform(v) | Atom::Lane(v) => a.holds(v, at),
                 _ => false,
             })
         };
         let together: Vec<bool> = (0..n)
             .map(|b| match st.exits[b] {
-                LaneExit::Branch { when, .. } => st.wide.contains(&b) || bool_alike(&a, when, b),
+                LaneExit::Branch { .. } => st.wide.contains(&b) || bool_alike(&a, b),
                 _ => true,
             })
             .collect();
