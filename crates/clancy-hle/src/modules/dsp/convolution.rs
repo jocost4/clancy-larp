@@ -26,6 +26,79 @@ fn ring_next(head: usize, len: usize) -> usize {
     if head + 1 == len { 0 } else { head + 1 }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn accumulate_partitions_avx2(
+    ring: &[Spectrum],
+    ir: &[Spectrum],
+    head: usize,
+    split: usize,
+    out_re: &mut [f32],
+    out_im: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let n = ring.len();
+    let mut b = 0;
+    while b + 8 <= HALF_BINS {
+        // SAFETY: `b + 8 <= HALF_BINS` and every `Spectrum` has `HALF_BINS` bins.
+        unsafe {
+            let x0 = &ring[head];
+            let h0 = &ir[0];
+            let xr = _mm256_loadu_ps(x0.re.as_ptr().add(b));
+            let xi = _mm256_loadu_ps(x0.im.as_ptr().add(b));
+            let hr = _mm256_loadu_ps(h0.re.as_ptr().add(b));
+            let hi = _mm256_loadu_ps(h0.im.as_ptr().add(b));
+            let mut acc_re = _mm256_sub_ps(_mm256_mul_ps(xr, hr), _mm256_mul_ps(xi, hi));
+            let mut acc_im = _mm256_add_ps(_mm256_mul_ps(xr, hi), _mm256_mul_ps(xi, hr));
+
+            for k in 1..=split {
+                let xp = &ring[head - k];
+                let hp = &ir[k];
+                let xr = _mm256_loadu_ps(xp.re.as_ptr().add(b));
+                let xi = _mm256_loadu_ps(xp.im.as_ptr().add(b));
+                let hr = _mm256_loadu_ps(hp.re.as_ptr().add(b));
+                let hi = _mm256_loadu_ps(hp.im.as_ptr().add(b));
+                acc_re = _mm256_add_ps(acc_re, _mm256_sub_ps(_mm256_mul_ps(xr, hr), _mm256_mul_ps(xi, hi)));
+                acc_im = _mm256_add_ps(acc_im, _mm256_add_ps(_mm256_mul_ps(xr, hi), _mm256_mul_ps(xi, hr)));
+            }
+            for k in (split + 1)..n {
+                let xp = &ring[head + n - k];
+                let hp = &ir[k];
+                let xr = _mm256_loadu_ps(xp.re.as_ptr().add(b));
+                let xi = _mm256_loadu_ps(xp.im.as_ptr().add(b));
+                let hr = _mm256_loadu_ps(hp.re.as_ptr().add(b));
+                let hi = _mm256_loadu_ps(hp.im.as_ptr().add(b));
+                acc_re = _mm256_add_ps(acc_re, _mm256_sub_ps(_mm256_mul_ps(xr, hr), _mm256_mul_ps(xi, hi)));
+                acc_im = _mm256_add_ps(acc_im, _mm256_add_ps(_mm256_mul_ps(xr, hi), _mm256_mul_ps(xi, hr)));
+            }
+
+            _mm256_storeu_ps(out_re.as_mut_ptr().add(b), acc_re);
+            _mm256_storeu_ps(out_im.as_mut_ptr().add(b), acc_im);
+        }
+        b += 8;
+    }
+    for b in b..HALF_BINS {
+        let x0 = &ring[head];
+        let h0 = &ir[0];
+        let mut ar = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
+        let mut ai = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
+        for k in 1..=split {
+            let xp = &ring[head - k];
+            let hp = &ir[k];
+            ar += xp.re[b] * hp.re[b] - xp.im[b] * hp.im[b];
+            ai += xp.re[b] * hp.im[b] + xp.im[b] * hp.re[b];
+        }
+        for k in (split + 1)..n {
+            let xp = &ring[head + n - k];
+            let hp = &ir[k];
+            ar += xp.re[b] * hp.re[b] - xp.im[b] * hp.im[b];
+            ai += xp.re[b] * hp.im[b] + xp.im[b] * hp.re[b];
+        }
+        out_re[b] = ar;
+        out_im[b] = ai;
+    }
+}
+
 pub(super) struct ConvolutionState {
     ir_partitions: Vec<Spectrum>,
     num_partitions: usize,
@@ -91,20 +164,88 @@ impl ConvolutionState {
 
         let n = self.num_partitions;
         let head = self.ring_head;
-        {
-            let x0 = &self.ring[head];
-            let h0 = &self.ir_partitions[0];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
-                self.fft_buf.im[b] = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
+        let split = head.min(n - 1);
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_avx2 = false;
+
+        if use_avx2 {
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: `use_avx2` verified AVX2 support; slices have length `>= HALF_BINS`.
+            unsafe {
+                accumulate_partitions_avx2(
+                    &self.ring[..n],
+                    &self.ir_partitions[..n],
+                    head,
+                    split,
+                    &mut self.fft_buf.re[..HALF_BINS],
+                    &mut self.fft_buf.im[..HALF_BINS],
+                );
             }
-        }
-        for k in 1..n {
-            let x_part = &self.ring[ring_slot(head, n, k)];
-            let ir_part = &self.ir_partitions[k];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
-                self.fft_buf.im[b] += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
+        } else {
+            let mut b = 0;
+            while b + 8 <= HALF_BINS {
+                let x0 = &self.ring[head];
+                let h0 = &self.ir_partitions[0];
+                let mut acc_re = [0.0f32; 8];
+                let mut acc_im = [0.0f32; 8];
+                for i in 0..8 {
+                    let (xr, xi, hr, hi) = (x0.re[b + i], x0.im[b + i], h0.re[b + i], h0.im[b + i]);
+                    acc_re[i] = xr * hr - xi * hi;
+                    acc_im[i] = xr * hi + xi * hr;
+                }
+                for k in 1..=split {
+                    let x_part = &self.ring[head - k];
+                    let ir_part = &self.ir_partitions[k];
+                    for i in 0..8 {
+                        let (xr, xi, hr, hi) = (
+                            x_part.re[b + i],
+                            x_part.im[b + i],
+                            ir_part.re[b + i],
+                            ir_part.im[b + i],
+                        );
+                        acc_re[i] += xr * hr - xi * hi;
+                        acc_im[i] += xr * hi + xi * hr;
+                    }
+                }
+                for k in (split + 1)..n {
+                    let x_part = &self.ring[head + n - k];
+                    let ir_part = &self.ir_partitions[k];
+                    for i in 0..8 {
+                        let (xr, xi, hr, hi) = (
+                            x_part.re[b + i],
+                            x_part.im[b + i],
+                            ir_part.re[b + i],
+                            ir_part.im[b + i],
+                        );
+                        acc_re[i] += xr * hr - xi * hi;
+                        acc_im[i] += xr * hi + xi * hr;
+                    }
+                }
+                self.fft_buf.re[b..b + 8].copy_from_slice(&acc_re);
+                self.fft_buf.im[b..b + 8].copy_from_slice(&acc_im);
+                b += 8;
+            }
+            for b in b..HALF_BINS {
+                let x0 = &self.ring[head];
+                let h0 = &self.ir_partitions[0];
+                let mut ar = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
+                let mut ai = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
+                for k in 1..=split {
+                    let x_part = &self.ring[head - k];
+                    let ir_part = &self.ir_partitions[k];
+                    ar += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
+                    ai += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
+                }
+                for k in (split + 1)..n {
+                    let x_part = &self.ring[head + n - k];
+                    let ir_part = &self.ir_partitions[k];
+                    ar += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
+                    ai += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
+                }
+                self.fft_buf.re[b] = ar;
+                self.fft_buf.im[b] = ai;
             }
         }
         self.ring_head = ring_next(head, n);

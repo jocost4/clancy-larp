@@ -632,18 +632,21 @@ fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
             &built
         }
     };
+    #[repr(C, align(32))]
+    struct Aligned<const N: usize>([f64; N]);
+
     match m {
         64 => {
-            let (mut re, mut im) = ([0f64; 64], [0f64; 64]);
-            imdct_half_inner(input, out, scale, rotations, &mut re, &mut im);
+            let (mut re, mut im) = (Aligned([0f64; 64]), Aligned([0f64; 64]));
+            imdct_half_inner(input, out, scale, rotations, &mut re.0, &mut im.0);
         }
         128 => {
-            let (mut re, mut im) = ([0f64; 128], [0f64; 128]);
-            imdct_half_inner(input, out, scale, rotations, &mut re, &mut im);
+            let (mut re, mut im) = (Aligned([0f64; 128]), Aligned([0f64; 128]));
+            imdct_half_inner(input, out, scale, rotations, &mut re.0, &mut im.0);
         }
         256 => {
-            let (mut re, mut im) = ([0f64; 256], [0f64; 256]);
-            imdct_half_inner(input, out, scale, rotations, &mut re, &mut im);
+            let (mut re, mut im) = (Aligned([0f64; 256]), Aligned([0f64; 256]));
+            imdct_half_inner(input, out, scale, rotations, &mut re.0, &mut im.0);
         }
         _ => imdct_half_heap(input, out, scale, rotations, m),
     }
@@ -884,6 +887,14 @@ fn butterfly_block(
     let bim = &mut bim[..len];
     let wr = &wr[..len];
     let wi = &wi[..len];
+    #[cfg(target_arch = "x86_64")]
+    if len >= 4 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 is available and all 6 slices have length `len`.
+        unsafe {
+            butterfly_block_avx2(are, aim, bre, bim, wr, wi, len);
+        }
+        return;
+    }
     for k in 0..len {
         let (ar, ai) = (are[k], aim[k]);
         let (br, bi) = (bre[k], bim[k]);
@@ -893,6 +904,50 @@ fn butterfly_block(
         bim[k] = ai - ti;
         are[k] = ar + tr;
         aim[k] = ai + ti;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn butterfly_block_avx2(
+    are: &mut [f64],
+    aim: &mut [f64],
+    bre: &mut [f64],
+    bim: &mut [f64],
+    wr: &[f64],
+    wi: &[f64],
+    len: usize,
+) {
+    use std::arch::x86_64::*;
+    let mut k = 0;
+    while k + 4 <= len {
+        // SAFETY: `k + 4 <= len` and all slices have length `len`.
+        unsafe {
+            let ar = _mm256_loadu_pd(are.as_ptr().add(k));
+            let ai = _mm256_loadu_pd(aim.as_ptr().add(k));
+            let br = _mm256_loadu_pd(bre.as_ptr().add(k));
+            let bi = _mm256_loadu_pd(bim.as_ptr().add(k));
+            let cr = _mm256_loadu_pd(wr.as_ptr().add(k));
+            let ci = _mm256_loadu_pd(wi.as_ptr().add(k));
+            let tr = _mm256_sub_pd(_mm256_mul_pd(br, cr), _mm256_mul_pd(bi, ci));
+            let ti = _mm256_add_pd(_mm256_mul_pd(br, ci), _mm256_mul_pd(bi, cr));
+            _mm256_storeu_pd(bre.as_mut_ptr().add(k), _mm256_sub_pd(ar, tr));
+            _mm256_storeu_pd(bim.as_mut_ptr().add(k), _mm256_sub_pd(ai, ti));
+            _mm256_storeu_pd(are.as_mut_ptr().add(k), _mm256_add_pd(ar, tr));
+            _mm256_storeu_pd(aim.as_mut_ptr().add(k), _mm256_add_pd(ai, ti));
+        }
+        k += 4;
+    }
+    while k < len {
+        let (ar, ai) = (are[k], aim[k]);
+        let (br, bi) = (bre[k], bim[k]);
+        let (cr, ci) = (wr[k], wi[k]);
+        let (tr, ti) = (br * cr - bi * ci, br * ci + bi * cr);
+        bre[k] = ar - tr;
+        bim[k] = ai - ti;
+        are[k] = ar + tr;
+        aim[k] = ai + ti;
+        k += 1;
     }
 }
 
@@ -1100,20 +1155,26 @@ impl Decoder {
                 self.ch[c].out = [0.0; FRAME_SAMPLES + FRAME_SAMPLES / 2];
             }
         }
-        out.reserve(FRAME_SAMPLES * self.channels);
+        let needed = FRAME_SAMPLES * self.channels;
+        out.reserve(needed);
+        let base = out.len();
+        let spare = &mut out.spare_capacity_mut()[..needed];
         if self.channels == 2 {
-            for (&l, &r) in self.ch[0].out[..FRAME_SAMPLES]
+            for (i, (&l, &r)) in self.ch[0].out[..FRAME_SAMPLES]
                 .iter()
                 .zip(&self.ch[1].out[..FRAME_SAMPLES])
+                .enumerate()
             {
-                out.push(to_i16(l));
-                out.push(to_i16(r));
+                spare[i * 2].write(to_i16(l));
+                spare[i * 2 + 1].write(to_i16(r));
             }
         } else {
-            for &s in &self.ch[0].out[..FRAME_SAMPLES] {
-                out.push(to_i16(s));
+            for (i, &s) in self.ch[0].out[..FRAME_SAMPLES].iter().enumerate() {
+                spare[i].write(to_i16(s));
             }
         }
+        // SAFETY: all `needed` elements in `spare[..needed]` were written above.
+        unsafe { out.set_len(base + needed) };
         for c in 0..self.channels {
             self.ch[c].out.copy_within(FRAME_SAMPLES.., 0);
         }
