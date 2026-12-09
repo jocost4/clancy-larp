@@ -882,7 +882,9 @@ fn answers(key: u64, generation: u32) -> bool {
 /// can reach it.
 struct Ranged<K, T> {
     by_id: HashMap<K, (T, u64, u64), BuildHasherDefault<KeyHasher>>,
-    by_start: Vec<BTreeSet<(u64, K)>>,
+    by_start: Vec<BTreeSet<(u64, u64, K)>>,
+    /// Bitmask of non-empty size classes in `by_start` (classes are 0..=64).
+    nonempty: u128,
     /// Per class, the blocks of 2^class bytes a range of the class touches
     /// (two at most: it is shorter than a block), each with the number of
     /// ranges that touch it. A change that touches none of them meets no
@@ -894,7 +896,7 @@ struct Ranged<K, T> {
 
 impl<K, T> Default for Ranged<K, T> {
     fn default() -> Self {
-        Ranged { by_id: HashMap::default(), by_start: Vec::new(), near: HashMap::default() }
+        Ranged { by_id: HashMap::default(), by_start: Vec::new(), nonempty: 0, near: HashMap::default() }
     }
 }
 
@@ -917,7 +919,8 @@ impl<K: Copy + Ord + std::hash::Hash + Default, T> Ranged<K, T> {
         if self.by_start.len() <= class {
             self.by_start.resize_with(class + 1, BTreeSet::new);
         }
-        self.by_start[class].insert((from, id));
+        self.by_start[class].insert((from, to, id));
+        self.nonempty |= 1u128 << class;
         let (first, last) = Self::blocks(class, from, to);
         for block in first..=last {
             *self.near.entry((class, block)).or_default() += 1;
@@ -930,7 +933,10 @@ impl<K: Copy + Ord + std::hash::Hash + Default, T> Ranged<K, T> {
     fn remove(&mut self, id: K) -> Option<T> {
         let (with, from, to) = self.by_id.remove(&id)?;
         let class = Self::class(from, to);
-        self.by_start[class].remove(&(from, id));
+        self.by_start[class].remove(&(from, to, id));
+        if self.by_start[class].is_empty() {
+            self.nonempty &= !(1u128 << class);
+        }
         let (first, last) = Self::blocks(class, from, to);
         for block in first..=last {
             if let Some(n) = self.near.get_mut(&(class, block)) {
@@ -950,10 +956,11 @@ impl<K: Copy + Ord + std::hash::Hash + Default, T> Ranged<K, T> {
         /// block by block: the class's starts are searched.
         const FEW: u64 = 4;
         let (mut looked, mut searched) = (0, 0);
-        for (class, starts) in self.by_start.iter().enumerate() {
-            if starts.is_empty() {
-                continue;
-            }
+        let mut active = self.nonempty;
+        while active != 0 {
+            let class = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let starts = &self.by_start[class];
             // (A range that meets the change shares an address with it, so
             // a block of the class: one counted in `near`.)
             let (first, last) = Self::blocks(class, start, end);
@@ -962,10 +969,10 @@ impl<K: Copy + Ord + std::hash::Hash + Default, T> Ranged<K, T> {
             }
             searched += 1;
             let reach = 1u64.checked_shl(class as u32).map_or(u64::MAX, |b| b - 1);
-            for &(_, id) in starts.range((start.saturating_sub(reach), K::default())..(end, K::default())) {
+            for &(_, to, id) in starts.range((start.saturating_sub(reach), 0, K::default())..(end, 0, K::default())) {
                 looked += 1;
-                if let Some((with, _, to)) = self.by_id.get(&id)
-                    && start < *to
+                if start < to
+                    && let Some((with, _, _)) = self.by_id.get(&id)
                 {
                     f(id, with);
                 }

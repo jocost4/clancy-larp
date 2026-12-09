@@ -342,7 +342,7 @@ pub(crate) fn released(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Res
 fn let_go_released(gone: &[windows::Win32::Graphics::Direct3D12::ID3D12Resource]) -> u32 {
     use windows::core::Interface;
     static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let ptrs: std::collections::HashSet<usize> = gone.iter().map(|t| t.as_raw() as usize).collect();
+    let ptrs: crate::host::FastSet<usize> = gone.iter().map(|t| t.as_raw() as usize).collect();
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     let mut n = [0, 0];
     for &(_, _, heap) in heaps.iter() {
