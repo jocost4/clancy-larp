@@ -754,27 +754,34 @@ struct Small {
 /// The longest run of free slots in a small page's bitmap: its start and
 /// length.
 fn longest_free(used: u16) -> (u32, u32) {
-    let (mut best, mut at, mut run) = ((0, 0), 0, 0);
-    for slot in 0..16 {
-        if used >> slot & 1 == 0 {
-            if run == 0 {
-                at = slot;
-            }
-            run += 1;
+    let mut f = (!used) as u32;
+    let mut best = (0u32, 0u32);
+    while f != 0 {
+        let at = f.trailing_zeros();
+        let run = (!(f >> at)).trailing_zeros();
             if run > best.1 {
                 best = (at, run);
             }
-        } else {
-            run = 0;
-        }
+        f &= !(((1u32 << run) - 1) << at);
     }
     best
 }
 
 /// The first run of `n` free slots in a small page's bitmap.
 fn first_fit(used: u16, n: u32) -> Option<u32> {
-    let mask = ((1u32 << n) - 1) as u16;
-    (0..=16 - n).find(|&slot| used & (mask << slot) == 0)
+    if n == 0 || n > 16 {
+        return None;
+    }
+    let mut f = (!used) as u32;
+    let mut rem = n - 1;
+    let mut shift = 1u32;
+    while rem > 0 {
+        let s = rem.min(shift);
+        f &= f >> s;
+        rem -= s;
+        shift <<= 1;
+    }
+    (f != 0).then(|| f.trailing_zeros())
 }
 
 /// The buddy allocator over the arena's pages: free blocks by order, each
