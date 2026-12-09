@@ -494,7 +494,7 @@ fn unspill(
             slot_codes[idx] = Some(c as u8 + 1);
         }
     }
-    for (idx, code) in slot_codes.iter_mut().enumerate() {
+    for code in &mut slot_codes {
         if code.is_some() {
             continue;
         }
@@ -1048,12 +1048,37 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     };
     // Scalars moved from register to register (a scalar the compiler parked in a VGPR lane
     // comes back by such a move, `unspill`) are the value they copy.
-    let mut copy: std::collections::HashMap<Value, Value> = Default::default();
+    let max_val = p
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            b.insts
+                .iter()
+                .flat_map(|i| i.reads.iter().chain(&i.writes).map(|r| r.1.0))
+                .chain(b.phis.iter().flat_map(|phi| std::iter::once(phi.value.0).chain(phi.args.iter().map(|a| a.0))))
+        })
+        .max()
+        .map_or(0, |m| m as usize + 1);
+    let mut copy: Vec<Value> = vec![Value(u32::MAX); max_val];
     // Values something reads, directly or through joins. A scalar operation none of whose
     // results is read reads nothing either (the compiler restores EXEC from a saved mask
     // and overwrites it at once where two branches end together).
-    let mut live: std::collections::HashSet<Value> = Default::default();
-    let idle = |inst: &Inst, live: &std::collections::HashSet<Value>| {
+    let mut live: Vec<u64> = vec![0u64; max_val.div_ceil(64)];
+    #[inline]
+    fn is_live(live: &[u64], v: Value) -> bool {
+        let i = v.0 as usize;
+        (live[i >> 6] >> (i & 63)) & 1 != 0
+    }
+    #[inline]
+    fn set_live(live: &mut [u64], v: Value) -> bool {
+        let i = v.0 as usize;
+        let bit = 1u64 << (i & 63);
+        let w = &mut live[i >> 6];
+        let was = *w & bit != 0;
+        *w |= bit;
+        !was
+    }
+    let idle = |inst: &Inst, live: &[u64]| {
         let name = inst.name();
         matches!(inst.fields, crate::gfx10::Fields::Sop { .. })
             && !(name.starts_with("s_setpc")
@@ -1062,7 +1087,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 || name.starts_with("s_rfe")
                 || name.starts_with("s_movrel")
                 || name.starts_with("s_subvector"))
-            && inst.writes.iter().all(|w| !live.contains(&w.1))
+            && inst.writes.iter().all(|w| !is_live(live, w.1))
     };
     for block in &p.blocks {
         for inst in &block.insts {
@@ -1070,7 +1095,9 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 && inst.reads.len() == inst.writes.len()
                 && inst.reads.iter().chain(&inst.writes).all(|r| matches!(r.0, Reg::S(_)))
             {
-                copy.extend(inst.writes.iter().zip(&inst.reads).map(|(w, r)| (w.1, r.1)));
+                for (w, r) in inst.writes.iter().zip(&inst.reads) {
+                    copy[w.1.0 as usize] = r.1;
+                }
             }
         }
     }
@@ -1081,21 +1108,25 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             for inst in &block.insts {
                 if !idle(inst, &live) {
                     for r in &inst.reads {
-                        changed |= live.insert(r.1);
+                        changed |= set_live(&mut live, r.1);
                     }
                 }
             }
             for phi in &block.phis {
-                if live.contains(&phi.value) {
+                if is_live(&live, phi.value) {
                     for &a in &phi.args {
-                        changed |= live.insert(a);
+                        changed |= set_live(&mut live, a);
                     }
                 }
             }
         }
     }
     let root = |mut v: Value| {
-        while deep && let Some(&c) = copy.get(&v) {
+        while deep {
+            let c = copy[v.0 as usize];
+            if c.0 == u32::MAX {
+                break;
+            }
             v = c;
         }
         v
