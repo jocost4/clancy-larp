@@ -1642,6 +1642,9 @@ impl App {
         let up = self.s.get("upscaler");
         if !fsr {
             banner(ui, self.t("no_fsr"), true);
+        } else if up.ends_with(" native") && self.s.get("console") == "series-s" {
+            // The Series S profile has no room for native size at boot: PLAY makes it quality.
+            banner(ui, self.t("native_series_s"), true);
         } else if !up.ends_with(" native") && up != "game taa" {
             banner(ui, self.t("upscaling_note"), false);
         }

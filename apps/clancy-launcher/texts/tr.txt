@@ -128,6 +128,7 @@ missing = Bir şey eksik: Oyun sekmesine bakın
 missing_tip = Oyun sayfasındaki Durum listesini görmek için tıklayın
 monitor = Monitör
 monitor_note = İki veya daha fazla monitörlü bilgisayarda oyunun açılacağı monitör
+native_series_s = Konsol Xbox Series S iken yerel boyut (DLAA veya FSR'nin yereli) Kalite olarak çalışır: Series S profilinde bunun için bellek yoktur. Yerel için Oyun sayfasında Konsolu Xbox Series X yapın (daha fazla kart belleği kullanır).
 nav_tip = Ctrl+{0}  (Ctrl+PgUp / Ctrl+PgDn: önceki / sonraki)
 no_fsr = bin\\fsr içinde FSR DLL'leri yok: oyunun kendi kenar yumuşatması kullanılıyor (bkz. Oyun).
 not_found = bulunamadı

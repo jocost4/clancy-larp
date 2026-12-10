@@ -128,6 +128,7 @@ missing = Something is missing: see Game
 missing_tip = Click to see the Status list on the Game page
 monitor = Monitor
 monitor_note = Where the game opens, on a PC with two monitors or more
+native_series_s = With the Console set to Xbox Series S, native size (DLAA, or FSR's native) runs as Quality: the Series S profile has no room for it. For native size, set the Console on the Game page to Xbox Series X (it uses more card memory).
 nav_tip = Ctrl+{0}  (Ctrl+PgUp / Ctrl+PgDn: the one before / after)
 no_fsr = No FSR DLLs in bin\\fsr: the game's own anti-aliasing is used (see Game).
 not_found = not found

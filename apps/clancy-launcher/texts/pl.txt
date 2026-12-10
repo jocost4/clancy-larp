@@ -128,6 +128,7 @@ missing = Czegoś brakuje: zobacz Gra
 missing_tip = Kliknij, aby zobaczyć listę Status na stronie Gra
 monitor = Monitor
 monitor_note = Gdzie otwiera się gra, na komputerze z dwoma lub więcej monitorami
+native_series_s = Gdy Konsola to Xbox Series S, rozdzielczość natywna (DLAA lub natywny FSR) działa jako Jakość: profil Series S nie ma na nią pamięci. Aby użyć natywnej, ustaw Konsolę na stronie Gra na Xbox Series X (używa więcej pamięci karty).
 nav_tip = Ctrl+{0}  (Ctrl+PgUp / Ctrl+PgDn: poprzednia / następna)
 no_fsr = Brak bibliotek DLL FSR w bin\\fsr: używane jest wygładzanie gry (zobacz Gra).
 not_found = nie znaleziono

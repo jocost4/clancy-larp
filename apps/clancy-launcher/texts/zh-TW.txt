@@ -128,6 +128,7 @@ missing = 缺少元件：請查看「遊戲」
 missing_tip = 按一下以查看「遊戲」頁上的狀態清單
 monitor = 顯示器
 monitor_note = 在有兩台以上顯示器的電腦上，遊戲要在哪台顯示器開啟
+native_series_s = 主機設為 Xbox Series S 時，原生解析度（DLAA 或 FSR 原生）會以「品質」模式執行：Series S 設定沒有足夠的記憶體。要使用原生解析度，請在「遊戲」頁將主機改為 Xbox Series X（會佔用更多顯示記憶體）。
 nav_tip = Ctrl+{0}（Ctrl+PgUp / Ctrl+PgDn：上一個 / 下一個）
 no_fsr = bin\\fsr 中沒有 FSR DLL：使用遊戲本身的反鋸齒（見「遊戲」）。
 not_found = 未找到

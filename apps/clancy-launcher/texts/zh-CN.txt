@@ -128,6 +128,7 @@ missing = 缺少组件：请查看“游戏”
 missing_tip = 点击查看“游戏”页上的状态列表
 monitor = 显示器
 monitor_note = 在有两台或以上显示器的电脑上，游戏在哪台显示器上打开
+native_series_s = 主机设为 Xbox Series S 时，原生分辨率（DLAA 或 FSR 原生）会以“质量”模式运行：Series S 配置没有足够的内存。要使用原生分辨率，请在“游戏”页将主机改为 Xbox Series X（会占用更多显存）。
 nav_tip = Ctrl+{0}（Ctrl+PgUp / Ctrl+PgDn：上一个 / 下一个）
 no_fsr = bin\\fsr 中没有 FSR DLL：使用游戏自身的抗锯齿（见“游戏”）。
 not_found = 未找到
