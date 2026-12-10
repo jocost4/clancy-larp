@@ -196,7 +196,7 @@ fn omm_prebuild(device: &ID3D12Device5) -> Option<(u64, u64, u64)> {
     ))
 }
 
-/// Logs the probe when `CLANCY_RT_HW_PROBE=1` (or `VICTORY_RT_HW_PROBE=1`), and
+/// Logs the probe when `CLANCY_RT_HW_PROBE=1`, and
 /// notes `CLANCY_RT_OMM=1|bake` without `CLANCY_RT_OMM_REPLACE=1`.
 pub(crate) fn report(device: &ID3D12Device) {
     if clancy_shader::emit::rt_omm_refused() {
@@ -205,7 +205,6 @@ pub(crate) fn report(device: &ID3D12Device) {
         );
     }
     let probe_on = std::env::var_os("CLANCY_RT_HW_PROBE")
-        .or_else(|| std::env::var_os("VICTORY_RT_HW_PROBE"))
         .is_some_and(|v| v == "1");
     if !probe_on {
         return;

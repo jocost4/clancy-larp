@@ -44,6 +44,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("perf_panel", "off"),
     ("audio_lock", "auto"),
     ("weather_fix", "off"),
+    ("rt_omm", "off"),
     ("quality_ultra", "off"),
     ("metrics", "off"),
     ("pipelines_all", "off"),

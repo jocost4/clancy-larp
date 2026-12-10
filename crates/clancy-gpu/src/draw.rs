@@ -8595,7 +8595,6 @@ impl State {
         static HOOK_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let enabled = *HOOK_ON.get_or_init(|| {
             std::env::var_os("CLANCY_RT_OMM_HOOK")
-                .or_else(|| std::env::var_os("VICTORY_RT_OMM_HOOK"))
                 .is_none_or(|v| v != "0")
         });
         if !enabled || self.pipeline == 0 {

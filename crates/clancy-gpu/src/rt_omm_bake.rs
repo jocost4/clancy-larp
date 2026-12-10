@@ -291,7 +291,6 @@ pub(crate) fn active() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let val = std::env::var("CLANCY_RT_OMM")
-            .or_else(|_| std::env::var("VICTORY_RT_OMM"))
             .ok();
         matches!(val.as_deref(), Some("1" | "bake"))
     })
@@ -347,7 +346,6 @@ pub(crate) fn rebuild_budget() -> usize {
     static BUDGET: OnceLock<usize> = OnceLock::new();
     *BUDGET.get_or_init(|| {
         std::env::var("CLANCY_RT_OMM_REBUILD_BUDGET")
-            .or_else(|_| std::env::var("VICTORY_RT_OMM_REBUILD_BUDGET"))
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(DEFAULT_REBUILD_BUDGET)
@@ -924,9 +922,9 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Finds the PC `dxc.exe` (`CLANCY_PC_DXC` / `VICTORY_PC_DXC` / `DXC`, else newest Windows SDK).
+/// Finds the PC `dxc.exe` (`CLANCY_PC_DXC` / `DXC`, else newest Windows SDK).
 fn dxc() -> Option<PathBuf> {
-    for var in ["CLANCY_PC_DXC", "VICTORY_PC_DXC", "DXC"] {
+    for var in ["CLANCY_PC_DXC", "DXC"] {
         if let Some(p) = std::env::var_os(var) {
             let p = PathBuf::from(p);
             if p.exists() {
@@ -955,6 +953,12 @@ fn dxc() -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// The bake shader compiled ahead (`dxc -T cs_6_6 -E main -O3` on `emit_bake_hlsl(None)`, dxc
+/// 1.9.2602), so a player needs no dxc.exe; a changed source falls back to dxc.
+const SHIPPED_BAKE: &[u8] = include_bytes!("rt_omm_bake/bake.dxil");
+/// `fnv1a64` of the source [`SHIPPED_BAKE`] was compiled from.
+const SHIPPED_BAKE_SOURCE: u64 = 0x7741_70b9_eb5b_5c87;
+
 fn ensure_pipeline(device: &ID3D12Device) {
     static TRIED: OnceLock<()> = OnceLock::new();
     if PIPELINE.get().is_some() {
@@ -963,8 +967,11 @@ fn ensure_pipeline(device: &ID3D12Device) {
     TRIED.get_or_init(|| {
         let src = omm_bake::emit_bake_hlsl(None);
         let hash = fnv1a64(src.as_bytes());
+        if hash == SHIPPED_BAKE_SOURCE && init_pipeline(device, SHIPPED_BAKE) {
+            tracing::info!(bytes = SHIPPED_BAKE.len(), "CLANCY_RT_OMM_BAKE: shipped bake pipeline loaded");
+            return;
+        }
         let dir = std::env::var_os("CLANCY_CACHE")
-            .or_else(|| std::env::var_os("VICTORY_CACHE"))
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -1020,7 +1027,6 @@ fn sampler(device: &ID3D12Device) -> Option<&'static (ID3D12DescriptorHeap, D3D1
     SAMPLER
         .get_or_init(|| {
             let clamp = std::env::var_os("CLANCY_RT_OMM_CLAMP")
-                .or_else(|| std::env::var_os("VICTORY_RT_OMM_CLAMP"))
                 .is_some_and(|v| v == "1");
             let addr = if clamp {
                 D3D12_TEXTURE_ADDRESS_MODE_CLAMP
@@ -1709,6 +1715,16 @@ pub(crate) fn summary() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The shipped bake shader is compiled from today's source: after a change to
+    /// `emit_bake_hlsl`, compile it again into `rt_omm_bake/bake.dxil` and update
+    /// `SHIPPED_BAKE_SOURCE` (players have no dxc.exe).
+    #[test]
+    fn the_shipped_bake_is_this_source() {
+        let src = clancy_shader::emit::omm_bake::emit_bake_hlsl(None);
+        assert_eq!(super::fnv1a64(src.as_bytes()), super::SHIPPED_BAKE_SOURCE, "bake.dxil is stale");
+        assert_eq!(&super::SHIPPED_BAKE[..4], b"DXBC");
+    }
+
     use super::*;
     use clancy_shader::emit::omm;
 

@@ -386,27 +386,25 @@ void main(uint3 dtid : SV_DispatchThreadID) {{
     )
 }
 
-/// Reads the optional `CLANCY_RT_OMM_LEVEL` (fallback `VICTORY_RT_OMM_LEVEL`)
+/// Reads the optional `CLANCY_RT_OMM_LEVEL`
 /// environment override once and caches it.
 pub fn configured_level() -> u32 {
     static LEVEL: OnceLock<u32> = OnceLock::new();
     *LEVEL.get_or_init(|| {
         std::env::var("CLANCY_RT_OMM_LEVEL")
-            .or_else(|_| std::env::var("VICTORY_RT_OMM_LEVEL"))
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .map_or(DEFAULT_OMM_LEVEL, |l| l.min(MAX_GPU_BAKE_LEVEL))
     })
 }
 
-/// Reads the optional `CLANCY_RT_OMM_FORMAT` (fallback `VICTORY_RT_OMM_FORMAT`)
+/// Reads the optional `CLANCY_RT_OMM_FORMAT`
 /// environment override once and caches it (`"4"` / `"4state"` =>
 /// `Format::FourState`, default `Format::TwoState`).
 pub fn configured_format() -> Format {
     static FORMAT: OnceLock<Format> = OnceLock::new();
     *FORMAT.get_or_init(|| {
         let val = std::env::var("CLANCY_RT_OMM_FORMAT")
-            .or_else(|_| std::env::var("VICTORY_RT_OMM_FORMAT"))
             .ok();
         match val.as_deref() {
             Some("4" | "4state" | "four") => Format::FourState,

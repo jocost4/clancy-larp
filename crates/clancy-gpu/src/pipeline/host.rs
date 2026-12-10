@@ -778,7 +778,6 @@ fn compute_omm_hook(stages: &[Stage], inputs: &[Input], alpha_to_coverage: bool)
     static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let allow_all = *ALL.get_or_init(|| {
         std::env::var_os("CLANCY_RT_OMM_ALL")
-            .or_else(|| std::env::var_os("VICTORY_RT_OMM_ALL"))
             .is_some_and(|v| v == "1")
     });
     let translated: Vec<&Translated> = stages.iter().map(Stage::translated).collect();

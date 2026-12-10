@@ -43,7 +43,6 @@ fn omm_mode() -> OmmMode {
     static MODE: std::sync::OnceLock<OmmMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
         let val = std::env::var("CLANCY_RT_OMM")
-            .or_else(|_| std::env::var("VICTORY_RT_OMM"))
             .ok();
         match val.as_deref() {
             Some("1" | "bake") => OmmMode::Bake,
@@ -57,7 +56,6 @@ fn omm_replace_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("CLANCY_RT_OMM_REPLACE")
-            .or_else(|_| std::env::var("VICTORY_RT_OMM_REPLACE"))
             .is_ok_and(|v| v == "1")
     })
 }
