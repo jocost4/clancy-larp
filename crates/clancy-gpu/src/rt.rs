@@ -4170,7 +4170,7 @@ fn update_compatible(existing: (bool, bool, u32, u64), top: bool, flags: u32, ge
 /// `PERFORM_UPDATE` compatibility.
 fn geom_signature(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> u64 {
     use std::hash::{BuildHasher, Hash, Hasher};
-    let mut h = std::hash::BuildHasherDefault::<crate::host::FastHash>::default().build_hasher();
+    let mut h = crate::host::FastHash::default().build_hasher();
     top.hash(&mut h);
     count.hash(&mut h);
     if !top {
