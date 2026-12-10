@@ -189,7 +189,7 @@ pub(crate) fn allocation_bytes(desc: &D3D12_RESOURCE_DESC) -> Option<u64> {
     /// More shapes than this and the memory starts again (a bound, not a
     /// size ever expected).
     const MOST: usize = 1 << 16;
-    static SIZES: std::sync::Mutex<Option<std::collections::HashMap<Key, u64>>> = std::sync::Mutex::new(None);
+    static SIZES: std::sync::Mutex<Option<crate::host::FastMap<Key, u64>>> = std::sync::Mutex::new(None);
     let key: Key = (
         desc.Dimension.0,
         desc.Alignment,
