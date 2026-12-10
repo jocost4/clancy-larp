@@ -1767,6 +1767,14 @@ pub(crate) fn host_copy_stated(resource: This) -> bool {
         && hosted(resource, true).is_some()
 }
 
+/// The host copy of title texture `this` if it is made, without making it.
+pub(crate) fn made_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
+    if this.is_null() {
+        return None;
+    }
+    hosted(this, false).map(|(host, _)| host)
+}
+
 /// The host copy of title texture `this` if it is made, without making it
 /// (for diagnostics, which must not count as a use).
 #[cfg(feature = "diagnostics")]

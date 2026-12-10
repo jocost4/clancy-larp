@@ -92,7 +92,7 @@ pub(crate) struct HostHeap {
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
-    kept: Vec<Mutex<Option<ID3D12Resource>>>,
+    kept: std::sync::Arc<Vec<Mutex<Option<ID3D12Resource>>>>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
     next: Mutex<(u32, Vec<bool>)>,
@@ -571,7 +571,7 @@ impl HostHeap {
             null_kind: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
                 .collect(),
-            kept: (0..slots_end).map(|_| Mutex::new(None)).collect(),
+            kept: std::sync::Arc::new((0..slots_end).map(|_| Mutex::new(None)).collect()),
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
@@ -1689,6 +1689,18 @@ impl HostHeap {
         D3D12_GPU_DESCRIPTOR_HANDLE {
             ptr: self.gpu + u64::from(index) * u64::from(self.step),
         }
+    }
+
+    /// Returns a cloned handle to the host resource kept at title/host slot `index`.
+    pub(crate) fn kept_in(&self, index: u32) -> Option<ID3D12Resource> {
+        self.kept
+            .get(index as usize)
+            .and_then(|k| k.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    /// Weak reference to the backing `kept` slot table for stale-slot validation.
+    pub(crate) fn kept_table(&self) -> std::sync::Weak<Vec<Mutex<Option<ID3D12Resource>>>> {
+        std::sync::Arc::downgrade(&self.kept)
     }
 
     pub(crate) fn cpu(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {

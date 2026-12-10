@@ -491,6 +491,9 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
             }
         }
     }
+    if clancy_shader::emit::rt_omm() {
+        hash.update(b"CLANCY_RT_OMM=1\0");
+    }
     *hash.finalize().as_bytes()
 }
 

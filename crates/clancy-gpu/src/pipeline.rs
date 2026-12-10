@@ -135,6 +135,8 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// Pixel shader uses `discard` (`db_shader_control` kill bit).
+    pub(crate) kills: bool,
 }
 
 impl Shader {
@@ -382,6 +384,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        kills: false,
     }));
     Some(Arc::new(Shader {
         stage: "pixel",
@@ -431,6 +434,9 @@ fn native_half(host: clancy_shader::emit::HostShader, programs: Vec<clancy_shade
     let stores = programs.is_empty() || programs.iter().any(stores);
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
     let stores_images = programs.is_empty() || programs.iter().any(stores_images);
+    let kills = programs.iter().any(|p| {
+        matches!(p.io, clancy_shader::native::StageIo::Ps { db_shader_control, .. } if db_shader_control & (1 << 6) != 0)
+    });
     let threads = programs.iter().find_map(|p| match p.io {
         clancy_shader::native::StageIo::Cs(cs) => Some(cs.threads),
         _ => None,
@@ -445,7 +451,7 @@ fn native_half(host: clancy_shader::emit::HostShader, programs: Vec<clancy_shade
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, kills }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the

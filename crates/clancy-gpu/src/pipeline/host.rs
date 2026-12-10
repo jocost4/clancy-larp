@@ -584,6 +584,205 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+    /// Precomputed draw/mesh->OMM alpha-source metadata when `Shader` kills or blends.
+    pub(crate) omm_hook: Option<OmmHookBinding>,
+}
+
+/// Vertex input element mapping for IA alpha-tested UV streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OmmIaUv {
+    pub(crate) uv_slot: u32,
+    pub(crate) uv_offset: u32,
+    pub(crate) uv_format: u32,
+}
+
+/// Candidate descriptor-table SRV slot statically used by a shader stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OmmTableSlot {
+    pub(crate) root_param: u8,
+    pub(crate) table_offset: u32,
+    pub(crate) stride: u32,
+}
+
+/// Precomputed draw/mesh->OMM alpha-source extraction metadata cached once per
+/// graphics or mesh pipeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OmmHookBinding {
+    pub(crate) is_mesh: bool,
+    pub(crate) ia_uv: Option<OmmIaUv>,
+    pub(crate) ps_tables: Vec<OmmTableSlot>,
+    pub(crate) ps_bindless: bool,
+    pub(crate) geom_tables: Vec<OmmTableSlot>,
+    pub(crate) geom_root_srvs: Vec<u8>,
+    pub(crate) geom_bindless: bool,
+}
+
+/// Maps DXGI UV element formats (both 2-component and 4-component packed) to
+/// the shader `UvFormat` enum used by OMM baking.
+pub(crate) fn omm_uv_format(dxgi: u32) -> Option<u32> {
+    use clancy_shader::emit::omm_bake::UvFormat;
+    if dxgi == DXGI_FORMAT_R32G32_FLOAT.0 as u32
+        || dxgi == DXGI_FORMAT_R32G32B32_FLOAT.0 as u32
+        || dxgi == DXGI_FORMAT_R32G32B32A32_FLOAT.0 as u32
+    {
+        Some(UvFormat::F32x2 as u32)
+    } else if dxgi == DXGI_FORMAT_R16G16_FLOAT.0 as u32
+        || dxgi == DXGI_FORMAT_R16G16B16A16_FLOAT.0 as u32
+    {
+        Some(UvFormat::F16x2 as u32)
+    } else if dxgi == DXGI_FORMAT_R16G16_UNORM.0 as u32
+        || dxgi == DXGI_FORMAT_R16G16B16A16_UNORM.0 as u32
+    {
+        Some(UvFormat::U16Unorm2 as u32)
+    } else if dxgi == DXGI_FORMAT_R16G16_SNORM.0 as u32
+        || dxgi == DXGI_FORMAT_R16G16B16A16_SNORM.0 as u32
+    {
+        Some(UvFormat::I16Snorm2 as u32)
+    } else {
+        None
+    }
+}
+
+/// Unambiguous 2-component UV formats.
+pub(crate) fn is_two_comp_uv(dxgi: u32) -> bool {
+    dxgi == DXGI_FORMAT_R32G32_FLOAT.0 as u32
+        || dxgi == DXGI_FORMAT_R16G16_FLOAT.0 as u32
+        || dxgi == DXGI_FORMAT_R16G16_UNORM.0 as u32
+        || dxgi == DXGI_FORMAT_R16G16_SNORM.0 as u32
+}
+
+fn collect_omm_stage_tables(t: &Translated) -> (Vec<OmmTableSlot>, bool) {
+    use clancy_shader::{ResourceType, RootType, emit::EVERY_ENTRY};
+    let mut slots: Vec<OmmTableSlot> = Vec::new();
+    for u in &t.used {
+        if u.root != RootType::Table || u.kind != ResourceType::Srv {
+            continue;
+        }
+        let table_offset = u.table_offset_dwords / 8;
+        if !slots.iter().any(|s| s.root_param == u.slot && s.table_offset == table_offset) {
+            slots.push(OmmTableSlot {
+                root_param: u.slot,
+                table_offset,
+                stride: u.stride,
+            });
+        }
+    }
+    let unknown_table = t.host.slot_views.iter().any(|&(_, entry)| entry == EVERY_ENTRY);
+    let bindless = unknown_table
+        || t.used.iter().any(|u| u.root == RootType::ResourceHeap)
+        || !t.host.root_indexed_views.is_empty();
+    (slots, bindless)
+}
+
+fn compute_omm_hook_from_translated(
+    stages: &[&Translated],
+    inputs: &[Input],
+    alpha_to_coverage: bool,
+    allow_all: bool,
+) -> Option<OmmHookBinding> {
+    use clancy_shader::{HwStage, ResourceType, RootType, emit};
+    let ps_t = stages.iter().copied().find(|t| t.host.stage == HwStage::Ps)?;
+    if !allow_all && !ps_t.kills && !alpha_to_coverage {
+        return None;
+    }
+    let geom = stages
+        .iter()
+        .copied()
+        .find(|t| t.host.stage == HwStage::Ms)
+        .or_else(|| stages.iter().copied().find(|t| t.host.stage == HwStage::Vs));
+    let is_mesh = geom.is_some_and(|t| t.host.stage == HwStage::Ms);
+    let (ps_tables, ps_bindless) = collect_omm_stage_tables(ps_t);
+    let ia_uv = inputs
+        .iter()
+        .filter(|i| !i.per_instance && (i.offset > 0 || i.slot > 0) && is_two_comp_uv(i.format))
+        .find_map(|i| {
+            omm_uv_format(i.format).map(|uv_format| OmmIaUv {
+                uv_slot: i.slot,
+                uv_offset: i.offset,
+                uv_format,
+            })
+        })
+        .or_else(|| {
+            inputs
+                .iter()
+                .filter(|i| !i.per_instance && is_two_comp_uv(i.format))
+                .find_map(|i| {
+                    omm_uv_format(i.format).map(|uv_format| OmmIaUv {
+                        uv_slot: i.slot,
+                        uv_offset: i.offset,
+                        uv_format,
+                    })
+                })
+        })
+        .or_else(|| {
+            inputs
+                .iter()
+                .filter(|i| !i.per_instance && (i.offset > 0 || i.slot > 0))
+                .find_map(|i| {
+                    omm_uv_format(i.format).map(|uv_format| OmmIaUv {
+                        uv_slot: i.slot,
+                        uv_offset: i.offset,
+                        uv_format,
+                    })
+                })
+        });
+    let (geom_tables, geom_root_srvs, geom_bindless) = if let Some(gt) = geom {
+        let (tables, bindless) = collect_omm_stage_tables(gt);
+        let is_ours = |slot: u8| {
+            slot == emit::SLOT_STRIDES
+                || slot == emit::SLOT_SHIFTS
+                || slot == emit::SLOT_TABLES
+                || slot == emit::SLOT_MEMORY
+                || slot == emit::SLOT_FAULTS
+        };
+        let mut root_srvs: Vec<u8> = gt
+            .host
+            .root_srvs
+            .iter()
+            .copied()
+            .filter(|&slot| !is_ours(slot))
+            .collect();
+        for u in &gt.used {
+            if u.kind == ResourceType::Srv
+                && u.root == RootType::Descriptor
+                && !is_ours(u.slot)
+                && !root_srvs.contains(&u.slot)
+            {
+                root_srvs.push(u.slot);
+            }
+        }
+        (tables, root_srvs, bindless)
+    } else {
+        (Vec::new(), Vec::new(), false)
+    };
+    let has_ps_source = !ps_tables.is_empty() || ps_bindless;
+    let has_geom_source = ia_uv.is_some()
+        || !geom_tables.is_empty()
+        || !geom_root_srvs.is_empty()
+        || geom_bindless;
+    if !has_ps_source || !has_geom_source {
+        return None;
+    }
+    Some(OmmHookBinding {
+        is_mesh,
+        ia_uv,
+        ps_tables,
+        ps_bindless,
+        geom_tables,
+        geom_root_srvs,
+        geom_bindless,
+    })
+}
+
+fn compute_omm_hook(stages: &[Stage], inputs: &[Input], alpha_to_coverage: bool) -> Option<OmmHookBinding> {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let allow_all = *ALL.get_or_init(|| {
+        std::env::var_os("CLANCY_RT_OMM_ALL")
+            .or_else(|| std::env::var_os("VICTORY_RT_OMM_ALL"))
+            .is_some_and(|v| v == "1")
+    });
+    let translated: Vec<&Translated> = stages.iter().map(Stage::translated).collect();
+    compute_omm_hook_from_translated(&translated, inputs, alpha_to_coverage, allow_all)
 }
 
 /// How [`with_rect_fallback`] ended.
@@ -854,25 +1053,51 @@ impl HostPipeline {
         // (a stage's DXIL runs to hundreds of kilobytes).
         let dxil = |i: usize| code_slice(stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)));
         if compute.is_some() {
-            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                // SAFETY: a borrowed pointer the description never releases.
-                pRootSignature: unsafe { std::mem::transmute_copy(&root) },
-                CS: code(0),
-                ..Default::default()
+            let wants_omm = crate::rt_hw::omm_pipelines()
+                && (bound[0].plan.structures || bound[0].heap_structures);
+            let make_pso = |flags: D3D12_PIPELINE_STATE_FLAGS, tag: &str| {
+                let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    // SAFETY: a borrowed pointer the description never releases.
+                    pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+                    CS: code(0),
+                    Flags: flags,
+                    ..Default::default()
+                };
+                let name = super::blobs::name("compute", &root_blob, &[dxil(0)], tag);
+                // Before the host compiles it: a crash in the driver's compiler
+                // leaves this line without the "made" line after it.
+                tracing::trace!(?shaders, "host pipeline: creating");
+                super::blobs::pipeline(
+                    &name,
+                    "compute",
+                    // SAFETY: the description points at live data; the cached
+                    // blob outlives the call.
+                    |cached| unsafe {
+                        host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                    },
+                )
             };
-            let name = super::blobs::name("compute", &root_blob, &[dxil(0)], "");
-            // Before the host compiles it: a crash in the driver's compiler
-            // leaves this line without the "made" line after it.
-            tracing::trace!(?shaders, "host pipeline: creating");
-            let made = super::blobs::pipeline(
-                &name,
-                "compute",
-                // SAFETY: the description points at live data; the cached
-                // blob outlives the call.
-                |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-                },
+            let omm_flag = D3D12_PIPELINE_STATE_FLAGS(
+                clancy_shader::emit::omm::d3d12::PIPELINE_FLAG_RAYQUERY_ALLOW_OMM_PRE_SM69,
             );
+            let mut made = if wants_omm {
+                make_pso(omm_flag, "omm")
+            } else {
+                make_pso(D3D12_PIPELINE_STATE_FLAG_NONE, "")
+            };
+            if wants_omm
+                && let Err(ref e) = made
+                && e.code() == windows::Win32::Foundation::E_INVALIDARG
+            {
+                static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    tracing::warn!(
+                        error = %e,
+                        "D3D12 refused RAYQUERY_ALLOW_OMM_PRE_SM69 (0x80) — Agility SDK 1.620 D3D12Core.dll missing or older; retrying compute pipelines without OMM flag"
+                    );
+                }
+                made = make_pso(D3D12_PIPELINE_STATE_FLAG_NONE, "");
+            }
             let pso = match made {
                 Ok(pso) => pso,
                 Err(_) if super::blobs::passed_over() => return None,
@@ -899,6 +1124,7 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
+                omm_hook: None,
             });
         }
         let Some(g) = g else {
@@ -941,6 +1167,7 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            let omm_hook = compute_omm_hook(&bound, &[], g.blend.AlphaToCoverageEnable.as_bool());
             return Some(HostPipeline {
                 compute: false,
                 mesh: true,
@@ -956,6 +1183,7 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
+                omm_hook,
             });
         }
 
@@ -1068,6 +1296,8 @@ impl HostPipeline {
             cull = g.rasterizer.CullMode.0,
             "host pipeline: graphics state"
         );
+        let gfx_inputs = g.elements();
+        let omm_hook = compute_omm_hook(&bound, &gfx_inputs, g.blend.AlphaToCoverageEnable.as_bool());
         Some(HostPipeline {
             compute: false,
             mesh: false,
@@ -1076,12 +1306,13 @@ impl HostPipeline {
             stages: bound,
             name: format!("{shaders:?}").into(),
             slots: g.slots(),
-            inputs: g.elements(),
+            inputs: gfx_inputs,
             rects: rect_gs.is_some(),
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
+            omm_hook,
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {

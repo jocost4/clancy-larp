@@ -110,6 +110,8 @@ mod counted;
 pub mod host;
 mod lower;
 mod made;
+pub mod omm;
+pub mod omm_bake;
 mod own_bits;
 mod rect;
 mod sampler;
@@ -117,6 +119,8 @@ mod shader;
 mod threading;
 pub mod validator;
 mod wave;
+
+pub use omm::{rt_omm, rt_omm_bake_enabled, rt_omm_refused};
 
 use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
