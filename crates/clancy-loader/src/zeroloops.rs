@@ -124,25 +124,26 @@ fn find(code: &[u8], start: usize) -> Vec<Found> {
 
 /// The stub of the loop `f` (see the module), written into a fixed stack buffer.
 fn stub(limit: usize, end: usize) -> ([u8; STUB], usize) {
+    #[inline]
+    fn push(buf: &mut [u8; STUB], len: &mut usize, bytes: &[u8]) {
+        buf[*len..*len + bytes.len()].copy_from_slice(bytes);
+        *len += bytes.len();
+    }
     let mut buf = [0u8; STUB];
     let mut len = 0usize;
-    let mut push = |bytes: &[u8]| {
-        buf[len..len + bytes.len()].copy_from_slice(bytes);
-        len += bytes.len();
-    };
-    push(&[0x51, 0x48, 0x89, 0xC1, 0x48, 0x83, 0xE1, 0xC0]); // push rcx; mov rcx, rax; and rcx, -64
-    push(&[0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov qword [rcx], 0
+    push(&mut buf, &mut len, &[0x51, 0x48, 0x89, 0xC1, 0x48, 0x83, 0xE1, 0xC0]); // push rcx; mov rcx, rax; and rcx, -64
+    push(&mut buf, &mut len, &[0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov qword [rcx], 0
     for k in 1..8u8 {
-        push(&[0x48, 0xC7, 0x41, 8 * k, 0, 0, 0, 0]); // mov qword [rcx + 8k], 0
+        push(&mut buf, &mut len, &[0x48, 0xC7, 0x41, 8 * k, 0, 0, 0, 0]); // mov qword [rcx + 8k], 0
     }
-    push(&[0x59, 0x48, 0x83, 0xC0, 0x40]); // pop rcx; add rax, 40h
+    push(&mut buf, &mut len, &[0x59, 0x48, 0x83, 0xC0, 0x40]); // pop rcx; add rax, 40h
     // cmp rax, limit (39 /r: rax - limit)
     let rex = 0x48 | if limit >= 8 { 0x04 } else { 0 };
-    push(&[rex, 0x39, 0xC0 | ((limit as u8 & 7) << 3)]);
+    push(&mut buf, &mut len, &[rex, 0x39, 0xC0 | ((limit as u8 & 7) << 3)]);
     let back = -(len as i64 + 2);
-    push(&[0x72, back as i8 as u8]); // jb L
-    push(&[0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
-    push(&(end as u64).to_le_bytes());
+    push(&mut buf, &mut len, &[0x72, back as i8 as u8]); // jb L
+    push(&mut buf, &mut len, &[0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
+    push(&mut buf, &mut len, &(end as u64).to_le_bytes());
     (buf, len)
 }
 
