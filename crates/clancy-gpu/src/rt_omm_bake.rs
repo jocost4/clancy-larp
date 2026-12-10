@@ -568,7 +568,6 @@ pub(crate) fn note_observed_draw_buffer(va: u64, len: u64, dxgi_fmt: u32, stride
     map.insert(va, ObservedDrawBuf { end, dxgi_fmt, stride, mesh });
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[allow(dead_code)]
 pub(crate) fn observed_draw_buffer_for(va: u64) -> Option<(u64, u64, u32, u32, bool)> {
     let guard = OBSERVED_DRAW_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
