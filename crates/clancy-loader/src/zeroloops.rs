@@ -122,24 +122,28 @@ fn find(code: &[u8], start: usize) -> Vec<Found> {
     found
 }
 
-/// The stub of the loop `f` (see the module).
-fn stub(limit: usize, end: usize) -> Vec<u8> {
-    let mut c = vec![0x51, 0x48, 0x89, 0xC1, 0x48, 0x83, 0xE1, 0xC0]; // push rcx; mov rcx, rax; and rcx, -64
-    c.extend([0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov qword [rcx], 0
+/// The stub of the loop `f` (see the module), written into a fixed stack buffer.
+fn stub(limit: usize, end: usize) -> ([u8; STUB], usize) {
+    let mut buf = [0u8; STUB];
+    let mut len = 0usize;
+    let mut push = |bytes: &[u8]| {
+        buf[len..len + bytes.len()].copy_from_slice(bytes);
+        len += bytes.len();
+    };
+    push(&[0x51, 0x48, 0x89, 0xC1, 0x48, 0x83, 0xE1, 0xC0]); // push rcx; mov rcx, rax; and rcx, -64
+    push(&[0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov qword [rcx], 0
     for k in 1..8u8 {
-        c.extend([0x48, 0xC7, 0x41, 8 * k, 0, 0, 0, 0]); // mov qword [rcx + 8k], 0
+        push(&[0x48, 0xC7, 0x41, 8 * k, 0, 0, 0, 0]); // mov qword [rcx + 8k], 0
     }
-    c.push(0x59); // pop rcx
-    c.extend([0x48, 0x83, 0xC0, 0x40]); // add rax, 40h
+    push(&[0x59, 0x48, 0x83, 0xC0, 0x40]); // pop rcx; add rax, 40h
     // cmp rax, limit (39 /r: rax - limit)
     let rex = 0x48 | if limit >= 8 { 0x04 } else { 0 };
-    c.extend([rex, 0x39, 0xC0 | ((limit as u8 & 7) << 3)]);
-    let back = -(c.len() as i64 + 2);
-    c.extend([0x72, back as i8 as u8]); // jb L
-    c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
-    c.extend((end as u64).to_le_bytes());
-    debug_assert!(c.len() <= STUB);
-    c
+    push(&[rex, 0x39, 0xC0 | ((limit as u8 & 7) << 3)]);
+    let back = -(len as i64 + 2);
+    push(&[0x72, back as i8 as u8]); // jb L
+    push(&[0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
+    push(&(end as u64).to_le_bytes());
+    (buf, len)
 }
 
 /// Patches the zeroing loops in `ranges` (address, bytes) of the image at
@@ -163,9 +167,9 @@ pub unsafe fn patch(base: usize, size: usize, ranges: &[(usize, usize)]) -> Resu
     let block_len = (found.len() * STUB).next_multiple_of(4096);
     let block = crate::tls::near_block(base, size, block_len)? as usize;
     for (n, f) in found.iter().enumerate() {
-        let code = stub(f.limit, f.end);
+        let (code, code_len) = stub(f.limit, f.end);
         // SAFETY: our fresh writable block, `STUB` bytes a loop.
-        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (block + n * STUB) as *mut u8, code.len()) };
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (block + n * STUB) as *mut u8, code_len) };
     }
     let mut old = 0;
     // SAFETY: our block.
@@ -182,11 +186,12 @@ pub unsafe fn patch(base: usize, size: usize, ranges: &[(usize, usize)]) -> Resu
             refused += 1;
             continue;
         };
-        let mut new = vec![0xE9];
-        new.extend(rel.to_le_bytes());
-        new.resize(f.replaced.len(), 0x90);
+        let mut new = [0x90u8; WINDOW];
+        new[0] = 0xE9;
+        new[1..5].copy_from_slice(&rel.to_le_bytes());
+        let new = &new[..f.replaced.len()];
         // SAFETY: the caller's code, checked to be the loop's bytes.
-        match unsafe { crate::callhook::patch_bytes(f.at, &f.replaced, &new) } {
+        match unsafe { crate::callhook::patch_bytes(f.at, &f.replaced, new) } {
             Ok(()) => patched += 1,
             Err(e) => {
                 tracing::debug!("zero loop at {:#x} not patched: {e}", f.at);
@@ -297,7 +302,8 @@ mod tests {
     #[test]
     fn the_stub_jumps_back_within_a_byte_and_fits_its_room() {
         for limit in 0..16 {
-            let s = stub(limit, 0x1234_5678_9abc);
+            let (buf, len) = stub(limit, 0x1234_5678_9abc);
+            let s = &buf[..len];
             assert!(s.len() <= STUB);
             let jb = s.len() - 2 - 6 - 8;
             assert_eq!(s[jb], 0x72);
