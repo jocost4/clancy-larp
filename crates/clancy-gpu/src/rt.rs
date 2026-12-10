@@ -3836,8 +3836,8 @@ fn record_jobs(
         // batch. When the title supplies overlapping scratch ranges (or two builds in one batch
         // target overlapping destinations), insert a UAV barrier so back-to-back AS builds do not
         // race on shared scratch or BVH memory. Disjoint builds emit zero extra barriers.
-        let mut active_scratch: Vec<(u64, u64)> = Vec::new();
-        let mut active_dest: Vec<(u64, u64)> = Vec::new();
+        let mut active_scratch: std::collections::BTreeMap<u64, u64> = std::collections::BTreeMap::new();
+        let mut active_dest: std::collections::BTreeMap<u64, u64> = std::collections::BTreeMap::new();
         for ((desc, _, slot), &(at, need, dest_size)) in descs.iter_mut().zip(&scratch_at) {
             let s_addr = match at {
                 Ok(title) => title,
@@ -4128,28 +4128,29 @@ fn count_instances(described: &[[u32; 16]], table: &[u64], offsets: &[u32]) {
     }
 }
 
-#[inline]
-fn ranges_overlap((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool {
-    a0 < b1 && b0 < a1
-}
-
 /// Returns `true` when the next acceleration-structure build in a batch overlaps any scratch or
 /// destination interval written since the previous UAV barrier, resetting the active sets to this
 /// build so callers emit a `uav_barrier()` before recording it.
 fn batch_needs_barrier(
-    active_scratch: &mut Vec<(u64, u64)>,
-    active_dest: &mut Vec<(u64, u64)>,
+    active_scratch: &mut std::collections::BTreeMap<u64, u64>,
+    active_dest: &mut std::collections::BTreeMap<u64, u64>,
     scratch: (u64, u64),
     dest: (u64, u64),
 ) -> bool {
-    let overlaps = active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
-        || active_dest.iter().any(|&r| ranges_overlap(dest, r));
+    let overlaps = active_scratch
+        .range(..scratch.1)
+        .next_back()
+        .is_some_and(|(_, &end)| end > scratch.0)
+        || active_dest
+            .range(..dest.1)
+            .next_back()
+            .is_some_and(|(_, &end)| end > dest.0);
     if overlaps {
         active_scratch.clear();
         active_dest.clear();
     }
-    active_scratch.push(scratch);
-    active_dest.push(dest);
+    active_scratch.insert(scratch.0, scratch.1);
+    active_dest.insert(dest.0, dest.1);
     overlaps
 }
 
@@ -4168,8 +4169,8 @@ fn update_compatible(existing: (bool, bool, u32, u64), top: bool, flags: u32, ge
 /// Stable signature of an RT structure's geometry/instance layout for validating in-place
 /// `PERFORM_UPDATE` compatibility.
 fn geom_signature(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut h = std::hash::BuildHasherDefault::<crate::host::FastHash>::default().build_hasher();
     top.hash(&mut h);
     count.hash(&mut h);
     if !top {
@@ -6190,8 +6191,8 @@ mod live_parts_tests {
     fn batch_needs_barrier_only_on_scratch_or_dest_overlap() {
         use super::batch_needs_barrier;
 
-        let mut scratch = Vec::new();
-        let mut dest = Vec::new();
+        let mut scratch = std::collections::BTreeMap::new();
+        let mut dest = std::collections::BTreeMap::new();
 
         // Disjoint scratch and destination ranges emit zero barriers.
         assert!(!batch_needs_barrier(&mut scratch, &mut dest, (0x1000, 0x2000), (0x10000, 0x11000)));
@@ -6201,16 +6202,18 @@ mod live_parts_tests {
 
         // Overlapping title-supplied scratch range triggers a barrier and resets active sets.
         assert!(batch_needs_barrier(&mut scratch, &mut dest, (0x1800, 0x2800), (0x12000, 0x13000)));
-        assert_eq!(scratch, vec![(0x1800, 0x2800)]);
-        assert_eq!(dest, vec![(0x12000, 0x13000)]);
+        assert_eq!(scratch.into_iter().collect::<Vec<_>>(), vec![(0x1800, 0x2800)]);
+        assert_eq!(dest.into_iter().collect::<Vec<_>>(), vec![(0x12000, 0x13000)]);
 
         // Previous ranges before the barrier no longer collide.
+        let mut scratch = std::collections::BTreeMap::from([(0x1800, 0x2800)]);
+        let mut dest = std::collections::BTreeMap::from([(0x12000, 0x13000)]);
         assert!(!batch_needs_barrier(&mut scratch, &mut dest, (0x1000, 0x1800), (0x10000, 0x11000)));
 
         // Overlapping destination range (e.g. build + update on same AS) triggers a barrier.
         assert!(batch_needs_barrier(&mut scratch, &mut dest, (0x4000, 0x5000), (0x12800, 0x13800)));
-        assert_eq!(scratch, vec![(0x4000, 0x5000)]);
-        assert_eq!(dest, vec![(0x12800, 0x13800)]);
+        assert_eq!(scratch.into_iter().collect::<Vec<_>>(), vec![(0x4000, 0x5000)]);
+        assert_eq!(dest.into_iter().collect::<Vec<_>>(), vec![(0x12800, 0x13800)]);
     }
 
     #[test]
