@@ -25,6 +25,7 @@ mod allocators;
 mod amdgen;
 mod askwhy;
 mod texheap;
+mod bar;
 mod barriers;
 mod byteviews;
 mod pix;

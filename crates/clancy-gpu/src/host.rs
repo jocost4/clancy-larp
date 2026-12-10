@@ -3001,11 +3001,13 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
 /// launcher's recommended settings and its Resizable BAR row): its name, its
 /// own memory in bytes, its vendor id, and whether the processor can map the
 /// card's memory (Resizable BAR on: D3D12's GPU upload heaps, or NVIDIA's
-/// CPU-visible memory past 256 MiB, as the layer's mapped buffers ask), by the
+/// CPU-visible memory past 256 MiB, as the layer's mapped buffers ask), whether the card's
+/// own BAR is large (Vulkan's word; `None` unknown: it can be on while this Windows gives the
+/// layer no upload heaps), by the
 /// same choice as [`create_host_device`] (on a PC with an integrated and a
 /// separate card, the high-performance one). `None`: no card makes a device the
 /// layer can use.
-pub fn host_adapter() -> Option<(String, u64, u32, bool)> {
+pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>)> {
     // SAFETY: device creation and plain queries; the device is dropped here.
     let (device, desc) = unsafe { select_host_adapter() }.ok()?;
     let desc = match desc {
@@ -3034,7 +3036,9 @@ pub fn host_adapter() -> Option<(String, u64, u32, bool)> {
     let maps = upload
         || (desc.VendorId == 0x10de
             && crate::nvapi::cpu_visible_vidmem(&device).is_some_and(crate::nvapi::has_expanded_bar));
-    Some((String::from_utf16_lossy(&desc.Description[..end]), desc.DedicatedVideoMemory as u64, desc.VendorId, maps))
+    // The card's own BAR, whether or not this Windows and driver let the layer map it.
+    let bar = crate::bar::large_bar(desc.VendorId, desc.DeviceId);
+    Some((String::from_utf16_lossy(&desc.Description[..end]), desc.DedicatedVideoMemory as u64, desc.VendorId, maps, bar))
 }
 
 /// [`create_host_device`]'s choice: the device and, where the enumeration

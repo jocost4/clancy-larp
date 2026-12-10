@@ -833,7 +833,11 @@ impl App {
             return;
         }
         // Resizable BAR off: said once (the Status panel keeps it); the game starts all the same.
-        if from <= 6 && self.hw.as_ref().and_then(|h| h.rebar) == Some(false) && self.s.get("rebar_seen").is_empty() {
+        // Only when the card's own BAR is off: on with no way to map it is no BIOS matter.
+        if from <= 6
+            && self.hw.as_ref().is_some_and(|h| h.rebar == Some(false) && h.bar == Some(false))
+            && self.s.get("rebar_seen").is_empty()
+        {
             self.s.set("rebar_seen", "1");
             self.say_then(fmt(self.t("m_rebar"), &[self.t("rebar_tip")]), Kind::Info, Then::Play(7));
             return;
@@ -1471,10 +1475,13 @@ impl App {
         }
         // Resizable BAR: the game's buffers written straight into the card's memory (1.7.1);
         // without it each frame takes longer to prepare.
-        match self.hw.as_ref().and_then(|h| h.rebar) {
-            Some(true) => rows.push(("st_rebar", Dot::Good, self.t("rebar_on").to_owned(), self.t("rebar_tip").to_owned(), None)),
-            Some(false) => rows.push(("st_rebar", Dot::Warn, self.t("rebar_off").to_owned(), self.t("rebar_tip").to_owned(), None)),
-            None => {}
+        // Off in use but on in the card (or unknown): this Windows or driver gives no way to map
+        // it, not the BIOS (1.7.5: the card was said off when it was on).
+        match self.hw.as_ref().map(|h| (h.rebar, h.bar)) {
+            Some((Some(true), _)) => rows.push(("st_rebar", Dot::Good, self.t("rebar_on").to_owned(), self.t("rebar_tip").to_owned(), None)),
+            Some((Some(false), Some(false))) => rows.push(("st_rebar", Dot::Warn, self.t("rebar_off").to_owned(), self.t("rebar_tip").to_owned(), None)),
+            Some((Some(false), _)) => rows.push(("st_rebar", Dot::Warn, self.t("rebar_unused").to_owned(), self.t("rebar_unused_tip").to_owned(), None)),
+            _ => {}
         }
         if let Some(d) = self.hw.as_ref().and_then(|h| h.driver.clone()) {
             let old = d.age_days() > system::DRIVER_OLD_DAYS;
