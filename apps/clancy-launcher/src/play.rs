@@ -388,10 +388,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("weather_fix") {
         set(&mut e, "CLANCY_WEATHER_FIX", "1".into());
     }
-    // Opacity micromaps (experimental, off by default): ray tracing tier 1.2 cards only; the
-    // layer checks the tier and leaves them off below it.
-    if s.on("rt_omm") {
-        set(&mut e, "CLANCY_RT_OMM", "1".into());
+    // Opacity micromaps: on by default where the card has ray tracing tier 1.2 (the layer checks
+    // it and leaves them off below it); the switch turned off asks them off.
+    if !s.on("rt_omm") {
+        set(&mut e, "CLANCY_RT_OMM", "0".into());
     }
     // A cap between the menu's steps (45, 50, 75...): the variable takes any whole number.
     let rate = frame_rate(s.get("frame_rate"));

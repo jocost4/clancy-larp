@@ -399,16 +399,18 @@ pub fn configured_level() -> u32 {
 }
 
 /// Reads the optional `CLANCY_RT_OMM_FORMAT`
-/// environment override once and caches it (`"4"` / `"4state"` =>
-/// `Format::FourState`, default `Format::TwoState`).
+/// environment override once and caches it (`"2"` / `"2state"` =>
+/// `Format::TwoState`, default `Format::FourState`: a micro-triangle whose samples
+/// disagree stays unknown and the shader tests its texture as without micromaps, so
+/// the picture is the same; two states settle it by one sample).
 pub fn configured_format() -> Format {
     static FORMAT: OnceLock<Format> = OnceLock::new();
     *FORMAT.get_or_init(|| {
         let val = std::env::var("CLANCY_RT_OMM_FORMAT")
             .ok();
         match val.as_deref() {
-            Some("4" | "4state" | "four") => Format::FourState,
-            _ => Format::TwoState,
+            Some("2" | "2state" | "two") => Format::TwoState,
+            _ => Format::FourState,
         }
     })
 }

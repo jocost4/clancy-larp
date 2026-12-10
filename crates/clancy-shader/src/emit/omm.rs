@@ -39,15 +39,25 @@ enum OmmMode {
     Experimental,
 }
 
+/// Whether the device can take micromaps (ray tracing tier 1.2), told by the host at its start.
+static DEVICE_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The host says whether its device has ray tracing tier 1.2: micromaps are on by default
+/// there and never below it.
+pub fn set_device_supports(on: bool) {
+    DEVICE_OK.store(on, Ordering::Relaxed);
+}
+
 fn omm_mode() -> OmmMode {
     static MODE: std::sync::OnceLock<OmmMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
         let val = std::env::var("CLANCY_RT_OMM")
             .ok();
         match val.as_deref() {
-            Some("1" | "bake") => OmmMode::Bake,
             Some("experimental") => OmmMode::Experimental,
-            _ => OmmMode::Off,
+            Some("0" | "off") => OmmMode::Off,
+            // Unset, 1 or bake: on by default (on a device that can take them).
+            _ => OmmMode::Bake,
         }
     })
 }
@@ -62,7 +72,7 @@ fn omm_replace_enabled() -> bool {
 
 /// Whether runtime OMM baking & BLAS linkage are requested (`CLANCY_RT_OMM=1|bake|experimental`).
 pub fn rt_omm_bake_enabled() -> bool {
-    omm_mode() != OmmMode::Off
+    omm_mode() != OmmMode::Off && DEVICE_OK.load(Ordering::Relaxed)
 }
 
 /// Whether shaders and compute PSOs may skip candidate alpha loops / enable OMM traversal
@@ -78,7 +88,7 @@ pub fn rt_omm() -> bool {
 /// Whether `CLANCY_RT_OMM=1|bake` is active without `CLANCY_RT_OMM_REPLACE=1`
 /// (OMMs are baked & linked, while software alpha loops remain enabled).
 pub fn rt_omm_refused() -> bool {
-    omm_mode() == OmmMode::Bake && !omm_replace_enabled()
+    rt_omm_bake_enabled() && omm_mode() == OmmMode::Bake && !omm_replace_enabled()
 }
 
 /// A micromap was baked and linked to a title BLAS geometry.

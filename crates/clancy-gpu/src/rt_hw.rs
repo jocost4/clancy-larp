@@ -201,7 +201,7 @@ fn omm_prebuild(device: &ID3D12Device5) -> Option<(u64, u64, u64)> {
 pub(crate) fn report(device: &ID3D12Device) {
     if clancy_shader::emit::rt_omm_refused() {
         tracing::info!(
-            "CLANCY_RT_OMM: baking and linking opacity micromaps while keeping software alpha walks (set CLANCY_RT_OMM_REPLACE=1 to skip candidate alpha loops with RayQuery)"
+            "opacity micromaps: on (ray tracing tier 1.2; CLANCY_RT_OMM=0 turns them off): baked and linked, the software alpha walks kept (CLANCY_RT_OMM_REPLACE=1 skips them)"
         );
     }
     let probe_on = std::env::var_os("CLANCY_RT_HW_PROBE")

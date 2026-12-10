@@ -2726,6 +2726,7 @@ fn create() -> windows::core::Result<Host> {
             crate::pix::mark_attached();
         }
         let device = create_host_device()?;
+        clancy_shader::emit::omm::set_device_supports(crate::rt_hw::tier_1_2_supported(&device));
         crate::rt_hw::report(&device);
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);

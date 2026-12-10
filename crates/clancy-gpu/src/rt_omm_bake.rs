@@ -286,14 +286,10 @@ impl AlphaSource {
     }
 }
 
-/// Whether runtime OMM GPU baking is enabled (`CLANCY_RT_OMM=1|bake`).
+/// Whether runtime OMM GPU baking is on: by default on a ray tracing tier 1.2 device,
+/// off with `CLANCY_RT_OMM=0`.
 pub(crate) fn active() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let val = std::env::var("CLANCY_RT_OMM")
-            .ok();
-        matches!(val.as_deref(), Some("1" | "bake"))
-    })
+    clancy_shader::emit::rt_omm_bake_enabled()
 }
 
 struct RegisteredSource {
