@@ -2079,9 +2079,17 @@ pub(crate) fn host() -> Option<&'static Host> {
 
     HOST.get_or_init(|| match create() {
         Ok(host) => {
-            require_shader_caps(&host.device);
-            require_ray_queries(&host.device);
-            Some(host)
+            // Shader capabilities first: a card refused for them is not
+            // told that `CLANCY_ALLOW_NO_RT` bypasses the ray-tracing check.
+            let verdict =
+                require_shader_caps(&host.device).and_then(|()| require_ray_queries(&host.device));
+            match verdict {
+                Ok(()) => Some(host),
+                Err(refusal) => {
+                    refuse_unsupported_gpu(&refusal);
+                    None
+                }
+            }
         }
         Err(e) => {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
@@ -2229,14 +2237,16 @@ fn shader_caps_refusal(missing_barycentrics: bool, missing_mesh_shaders: bool, w
     )
 }
 
-/// Stops the run on a host device missing `SV_Barycentrics` or mesh shaders
-/// (SM 6.6), before `require_ray_queries` runs so cards without these
-/// capabilities are not told `CLANCY_ALLOW_NO_RT=1` can bypass them.
-fn require_shader_caps(device: &ID3D12Device) {
+/// Refuses a host device missing `SV_Barycentrics` or mesh shaders (SM 6.6):
+/// `Err` is the refusal's text, and `host()` stops the run
+/// ([`refuse_unsupported_gpu`]). Runs before `require_ray_queries`, so cards
+/// without these capabilities are not told `CLANCY_ALLOW_NO_RT=1` can bypass
+/// them.
+fn require_shader_caps(device: &ID3D12Device) -> Result<(), String> {
     let barycentrics = barycentrics_supported(device);
     let mesh_shaders = mesh_shaders_supported(device);
     match required_shader_caps(barycentrics, mesh_shaders) {
-        RequiredShaderCaps::Supported => {}
+        RequiredShaderCaps::Supported => Ok(()),
         RequiredShaderCaps::Unknown {
             barycentrics_unknown,
             mesh_shaders_unknown,
@@ -2245,23 +2255,41 @@ fn require_shader_caps(device: &ID3D12Device) {
                 "host device: {} support could not be read; continuing without startup refusal",
                 shader_cap_names(barycentrics_unknown, mesh_shaders_unknown),
             );
+            Ok(())
         }
         RequiredShaderCaps::Refused {
             missing_barycentrics,
             missing_mesh_shaders,
-        } => {
-            // The log is the process' stderr, so this one line reaches both.
-            tracing::error!(
-                "{}",
-                shader_caps_refusal(missing_barycentrics, missing_mesh_shaders, on_wine())
-            );
-            // A test binary on such a box fails that test instead of leaving.
-            if cfg!(test) {
-                panic!("host device missing required shader capabilities");
-            }
-            std::process::exit(EXIT_UNSUPPORTED_GPU);
-        }
+        } => Err(shader_caps_refusal(
+            missing_barycentrics,
+            missing_mesh_shaders,
+            on_wine(),
+        )),
     }
+}
+
+/// Stops the run on a host device clancy refuses, with `refusal` logged and
+/// exit code [`EXIT_UNSUPPORTED_GPU`]. clancy-gpu's own test binary is not
+/// stopped: it prints `refusal` and returns, `host()` keeps no device, and
+/// the tests that need one skip. Runs inside `host()`'s initialization,
+/// which `extern "system"` methods reach, so a refusal returns rather than
+/// panics.
+fn refuse_unsupported_gpu(refusal: &str) {
+    if cfg!(test) {
+        eprintln!("{refusal}\nhost device refused: tests that need it skip");
+        return;
+    }
+    // The log is the process' stderr, so this one line reaches both.
+    tracing::error!("{refusal}");
+    std::process::exit(EXIT_UNSUPPORTED_GPU);
+}
+
+/// In clancy-gpu's test binary a refusal returns instead of panicking or
+/// ending the process.
+#[cfg(test)]
+#[test]
+fn a_refusal_in_the_test_binary_returns() {
+    refuse_unsupported_gpu("host device: unsupported GPU (this test's own refusal)");
 }
 
 #[cfg(test)]
@@ -2448,12 +2476,13 @@ fn ray_queries_partial(wine: bool) -> String {
     )
 }
 
-/// Stops the run on a host device with no ray tracing, unless
-/// `CLANCY_ALLOW_NO_RT` allows it: the title's ray-traced work would otherwise
-/// be dropped and the title led into a stall or crash. Warns at tier 1.0 or
-/// when the tier can't be read. `create()` has one caller, `host()`, which
-/// runs this; clancy_shader's `Host` makes its own device and is not checked.
-fn require_ray_queries(device: &ID3D12Device) {
+/// Refuses a host device with no ray tracing, unless `CLANCY_ALLOW_NO_RT`
+/// allows it: the title's ray-traced work would otherwise be dropped and the
+/// title led into a stall or crash. `Err` is the refusal's text, and `host()`
+/// stops the run ([`refuse_unsupported_gpu`]). Warns at tier 1.0 or when the
+/// tier can't be read. `create()` has one caller, `host()`, which runs this;
+/// clancy_shader's `Host` makes its own device and is not checked.
+fn require_ray_queries(device: &ID3D12Device) -> Result<(), String> {
     let tier = raytracing_tier(device);
     let wine = on_wine();
     match ray_queries(tier, clancy_core::switch::on("CLANCY_ALLOW_NO_RT")) {
@@ -2467,16 +2496,9 @@ fn require_ray_queries(device: &ID3D12Device) {
             "host device: no DXR, run anyway (CLANCY_ALLOW_NO_RT): host ray tracing is off and its work is \
              dropped; expect stalls or a crash in 3D scenes"
         ),
-        RayQueries::Refused => {
-            // The log is the process' stderr, so this one line reaches both.
-            tracing::error!("{}", ray_queries_refusal(tier.unwrap_or(0), wine));
-            // A test binary on such a box fails that test instead of leaving.
-            if cfg!(test) {
-                panic!("host device below DXR tier 1.0");
-            }
-            std::process::exit(EXIT_UNSUPPORTED_GPU);
-        }
+        RayQueries::Refused => return Err(ray_queries_refusal(tier.unwrap_or(0), wine)),
     }
+    Ok(())
 }
 
 #[cfg(test)]
