@@ -177,6 +177,8 @@ fn localize_start_reason(why: &str) -> &str {
         "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
+        "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
+        "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
         _ => return why,
     };
     clancy_core::i18n::text(key)
@@ -278,5 +280,46 @@ mod tests {
         );
         let entries: Vec<(&str, &str)> = file.entries().map(|e| (e.key, e.value)).collect();
         assert_eq!(entries, [("upscaler", "dlss"), ("reflex", "off"), ("sharpening", "0.2")]);
+    }
+
+    /// The reasons already mapped to a locale key keep their localised text
+    /// under the default (English) catalog.
+    #[test]
+    fn mapped_start_reasons_keep_their_localised_text() {
+        let mapped = [
+            ("the title makes its window and back buffers at this size once, at start", "setting.start_reason.resolution"),
+            ("no hook of the condition of the settings manager's update", "setting.start_reason.no_update_hook"),
+            ("neither DLSS nor FSR is there, or no hook of the title's frame reset", "setting.start_reason.no_upscaler_or_reset"),
+        ];
+        for (why, key) in mapped {
+            let expected = clancy_core::i18n::format("menu.effect.start", &[&clancy_core::i18n::text(key)]);
+            assert_eq!(when_localized(When::Start(why)), expected);
+        }
+    }
+
+    /// The two reasons that used to fall through to raw English (upload
+    /// buffers, HUD reset) now have locale keys of their own: the key must
+    /// exist in the catalog (not fall back to the raw key) and the menu
+    /// text must be built from the catalog entry, like the mapped reasons.
+    #[test]
+    fn unmapped_start_reasons_have_locale_keys() {
+        for (why, key) in [
+            (
+                "host GPU upload buffers are chosen once at device startup",
+                "setting.start_reason.upload_buffers",
+            ),
+            (
+                "the experimental HUD frame reset is unavailable",
+                "setting.start_reason.hud_reset",
+            ),
+        ] {
+            assert!(
+                clancy_core::i18n::lookup(key).is_some(),
+                "{key} is missing from every locale catalog"
+            );
+            let out = when_localized(When::Start(why));
+            let expected = clancy_core::i18n::format("menu.effect.start", &[&clancy_core::i18n::text(key)]);
+            assert_eq!(out, expected);
+        }
     }
 }
