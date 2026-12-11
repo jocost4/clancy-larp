@@ -556,10 +556,12 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::Unzip { archive, dir, members } => fetch::unzip(&archive, &dir, &members),
         Command::Adapter => match clancy_hle::host_adapter() {
-            Some((name, bytes, vendor, maps, bar)) => {
+            Some((name, bytes, vendor, maps, bar, lacks)) => {
                 // rebar: the layer maps the card's memory (Resizable BAR in use); bar: the card's
-                // own BAR is large (on in the BIOS), known or not.
+                // own BAR is large (on in the BIOS), known or not; none: the card has no
+                // Resizable BAR at all (no BIOS setting gives it one).
                 let bar = match bar {
+                    _ if lacks => "none",
                     Some(true) => "on",
                     Some(false) => "off",
                     None => "unknown",

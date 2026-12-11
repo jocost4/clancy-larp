@@ -25,6 +25,9 @@ pub struct Hardware {
     /// The card's own BAR large (on in the BIOS), as Vulkan says it (1.7.5): it can be on while
     /// this Windows gives the layer no way to map it. `None`: unknown.
     pub bar: Option<bool>,
+    /// The card has no Resizable BAR at all (an NVIDIA card before the RTX 30, 1.7.6): no BIOS
+    /// setting turns it on.
+    pub bar_none: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -248,33 +251,39 @@ pub fn fits_output(w: u32, h: u32) -> bool {
     (1280..=7680).contains(&w) && (720..=4320).contains(&h) && w.is_multiple_of(2) && h.is_multiple_of(2)
 }
 
+/// `clancy.exe adapter`'s card: name, memory in GB, Resizable BAR in use, the card's own BAR,
+/// and whether the card has none at all.
+type AdapterLine = (String, f64, Option<bool>, Option<bool>, bool);
+
 /// What `clancy.exe adapter` says: the card the layer runs on (`name\tMiB\t0xVVVV`).
-fn layer_adapter(layer: &Layer) -> Option<(String, f64, Option<bool>, Option<bool>)> {
+fn layer_adapter(layer: &Layer) -> Option<AdapterLine> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new(&layer.exe).arg("adapter").creation_flags(0x0800_0000).output().ok()?;
     adapter_line(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// `clancy.exe adapter`'s line (`name\tMiB\t0xVVVV[\trebar=on|off[\tbar=on|off|unknown]]`): the
-/// card, its memory in GB, Resizable BAR in use where the line says it (1.7.4 and later), and
-/// the card's own BAR (1.7.5).
-fn adapter_line(text: &str) -> Option<(String, f64, Option<bool>, Option<bool>)> {
+/// `clancy.exe adapter`'s line (`name\tMiB\t0xVVVV[\trebar=on|off[\tbar=on|off|none|unknown]]`):
+/// the card, its memory in GB, Resizable BAR in use where the line says it (1.7.4 and later),
+/// the card's own BAR (1.7.5), and whether the card has none at all (`none`, 1.7.6: off).
+fn adapter_line(text: &str) -> Option<AdapterLine> {
     let line = text.lines().rev().find(|l| l.contains('\t'))?;
     let mut parts = line.split('\t');
     let name = parts.next()?.trim().to_owned();
     let mib = parts.next()?.trim().parse::<f64>().ok()?;
     let rest: Vec<&str> = parts.skip(1).map(str::trim).collect();
     let rebar = rest.iter().find_map(|p| p.strip_prefix("rebar=")).map(|v| v == "on");
-    let bar = rest.iter().find_map(|p| p.strip_prefix("bar=")).and_then(|v| match v {
+    let said = rest.iter().find_map(|p| p.strip_prefix("bar="));
+    let bar = said.and_then(|v| match v {
         "on" => Some(true),
-        "off" => Some(false),
+        "off" | "none" => Some(false),
         _ => None,
     });
-    Some((name, mib / 1024.0, rebar, bar))
+    Some((name, mib / 1024.0, rebar, bar, said == Some("none")))
 }
 
 pub fn hardware(layer: Option<&Layer>) -> Hardware {
-    let (mut gpu, mut vram_gb, rebar, bar) = layer.and_then(layer_adapter).unwrap_or_else(|| ("?".to_owned(), 0.0, None, None));
+    let (mut gpu, mut vram_gb, rebar, bar, bar_none) =
+        layer.and_then(layer_adapter).unwrap_or_else(|| ("?".to_owned(), 0.0, None, None, false));
     if vram_gb <= 0.0
         && let Some((name, _, mem)) = adapters().into_iter().max_by_key(|a| a.2)
         && mem > 0
@@ -285,7 +294,7 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     let (w, h, hz) = screen();
     let (ram, _) = memory();
     let driver = driver_of(&gpu);
-    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar }
+    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none }
 }
 
 /// The version of [`recommendation`]: a launcher that finds an older one in its settings
@@ -501,7 +510,7 @@ mod tests {
     use super::*;
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {
-        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None }
+        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false }
     }
 
     #[test]
@@ -530,8 +539,11 @@ mod tests {
 
     #[test]
     fn the_adapter_line_says_resizable_bar_where_it_can() {
-        let (name, gb, rebar, bar) = adapter_line("D3D12 runtime: ...\nNVIDIA GeForce RTX 3060 Ti\t8192\t0x10de\trebar=off\n").unwrap();
-        assert_eq!((name.as_str(), gb, rebar, bar), ("NVIDIA GeForce RTX 3060 Ti", 8.0, Some(false), None));
+        let (name, gb, rebar, bar, none) = adapter_line("D3D12 runtime: ...\nNVIDIA GeForce RTX 3060 Ti\t8192\t0x10de\trebar=off\n").unwrap();
+        assert_eq!((name.as_str(), gb, rebar, bar, none), ("NVIDIA GeForce RTX 3060 Ti", 8.0, Some(false), None, false));
+        // A card with none at all: off, and said so.
+        let line = adapter_line("NVIDIA GeForce RTX 2060 SUPER\t8192\t0x10de\trebar=off\tbar=none").unwrap();
+        assert_eq!((line.3, line.4), (Some(false), true));
         assert_eq!(adapter_line("AMD Radeon RX 7800 XT\t16368\t0x1002\trebar=on").unwrap().2, Some(true));
         // On in the BIOS, but no upload heaps on this Windows: in use no, the card's yes.
         let line = adapter_line("NVIDIA GeForce RTX 4070\t12282\t0x10de\trebar=off\tbar=on").unwrap();

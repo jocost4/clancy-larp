@@ -855,7 +855,7 @@ impl App {
         // Resizable BAR off: said once (the Status panel keeps it); the game starts all the same.
         // Only when the card's own BAR is off: on with no way to map it is no BIOS matter.
         if from <= 6
-            && self.hw.as_ref().is_some_and(|h| h.rebar == Some(false) && h.bar == Some(false))
+            && self.hw.as_ref().is_some_and(|h| h.rebar == Some(false) && h.bar == Some(false) && !h.bar_none)
             && self.s.get("rebar_seen").is_empty()
         {
             self.s.set("rebar_seen", "1");
@@ -1527,6 +1527,10 @@ impl App {
         // Off in use but on in the card (or unknown): this Windows or driver gives no way to map
         // it, not the BIOS (1.7.5: the card was said off when it was on).
         match self.hw.as_ref().map(|h| (h.rebar, h.bar)) {
+            // A card with no Resizable BAR at all: nothing to turn on, said plainly.
+            _ if self.hw.as_ref().is_some_and(|h| h.bar_none) => {
+                rows.push(("st_rebar", Dot::Warn, self.t("rebar_none").to_owned(), self.t("rebar_none_tip").to_owned(), None))
+            }
             Some((Some(true), _)) => rows.push(("st_rebar", Dot::Good, self.t("rebar_on").to_owned(), self.t("rebar_tip").to_owned(), None)),
             Some((Some(false), Some(false))) => rows.push(("st_rebar", Dot::Warn, self.t("rebar_off").to_owned(), self.t("rebar_tip").to_owned(), None)),
             Some((Some(false), _)) => rows.push(("st_rebar", Dot::Warn, self.t("rebar_unused").to_owned(), self.t("rebar_unused_tip").to_owned(), None)),

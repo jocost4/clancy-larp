@@ -3004,10 +3004,11 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
 /// CPU-visible memory past 256 MiB, as the layer's mapped buffers ask), whether the card's
 /// own BAR is large (Vulkan's word; `None` unknown: it can be on while this Windows gives the
 /// layer no upload heaps), by the
-/// same choice as [`create_host_device`] (on a PC with an integrated and a
+/// same choice as [`create_host_device`] (and whether the card cannot have one at all,
+/// [`crate::bar::card_lacks_bar`]; on a PC with an integrated and a
 /// separate card, the high-performance one). `None`: no card makes a device the
 /// layer can use.
-pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>)> {
+pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>, bool)> {
     // SAFETY: device creation and plain queries; the device is dropped here.
     let (device, desc) = unsafe { select_host_adapter() }.ok()?;
     let desc = match desc {
@@ -3036,9 +3037,11 @@ pub fn host_adapter() -> Option<(String, u64, u32, bool, Option<bool>)> {
     let maps = upload
         || (desc.VendorId == 0x10de
             && crate::nvapi::cpu_visible_vidmem(&device).is_some_and(crate::nvapi::has_expanded_bar));
-    // The card's own BAR, whether or not this Windows and driver let the layer map it.
-    let bar = crate::bar::large_bar(desc.VendorId, desc.DeviceId);
-    Some((String::from_utf16_lossy(&desc.Description[..end]), desc.DedicatedVideoMemory as u64, desc.VendorId, maps, bar))
+    // The card's own BAR, whether or not this Windows and driver let the layer map it; a card
+    // that cannot have one is small without asking Vulkan.
+    let lacks = crate::bar::card_lacks_bar(desc.VendorId, desc.DeviceId);
+    let bar = if lacks { Some(false) } else { crate::bar::large_bar(desc.VendorId, desc.DeviceId) };
+    Some((String::from_utf16_lossy(&desc.Description[..end]), desc.DedicatedVideoMemory as u64, desc.VendorId, maps, bar, lacks))
 }
 
 /// [`create_host_device`]'s choice: the device and, where the enumeration

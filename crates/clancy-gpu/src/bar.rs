@@ -81,6 +81,13 @@ fn mappable_card_bytes(p: &MemoryProperties) -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether the card `vendor`:`device` (PCI ids) cannot have a large BAR at all, whatever the
+/// BIOS says: NVIDIA's before the GeForce RTX 30 (Ampere's ids start at 0x2200; the RTX 20, GTX
+/// 16 and older never got Resizable BAR). Only cards known to lack it: others may have it.
+pub fn card_lacks_bar(vendor: u32, device: u32) -> bool {
+    vendor == 0x10de && device < 0x2200
+}
+
 /// Whether the card `vendor`:`device` (PCI ids, as DXGI gives them) has a large BAR; `None`
 /// when Vulkan cannot say.
 pub fn large_bar(vendor: u32, device: u32) -> Option<bool> {
@@ -154,6 +161,15 @@ mod tests {
             m.memory_heaps[i] = MemoryHeap { size, flags };
         }
         m
+    }
+
+    #[test]
+    fn nvidia_cards_before_the_rtx_30_lack_it() {
+        assert!(card_lacks_bar(0x10de, 0x1f06)); // RTX 2060 SUPER
+        assert!(card_lacks_bar(0x10de, 0x2184)); // GTX 1660
+        assert!(!card_lacks_bar(0x10de, 0x2204)); // RTX 3090
+        assert!(!card_lacks_bar(0x10de, 0x2d05)); // RTX 5060
+        assert!(!card_lacks_bar(0x1002, 0x1000)); // not NVIDIA: not said
     }
 
     #[test]
