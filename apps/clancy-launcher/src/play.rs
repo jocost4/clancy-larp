@@ -476,6 +476,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.get("pipeline_wait") != "off" {
         set(&mut e, "CLANCY_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
     }
+    // The Mods page's switch: no mod of the mods folders loaded (`clancy.exe`'s `load_mods`).
+    if !s.on("mods") {
+        set(&mut e, "CLANCY_NO_MODS", "1".into());
+    }
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
@@ -762,6 +766,18 @@ mod tests {
         s.set("weather_fix", "on");
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
         assert!(e.iter().any(|(n, v)| n == "CLANCY_WEATHER_FIX" && v == "1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mods_are_kept_out_only_when_the_switch_is_off() {
+        let d = scratch("mods");
+        let mut s = Settings::default();
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert!(!e.iter().any(|(n, _)| n == "CLANCY_NO_MODS"));
+        s.set("mods", "off");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert!(e.iter().any(|(n, v)| n == "CLANCY_NO_MODS" && v == "1"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

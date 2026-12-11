@@ -349,6 +349,14 @@ fn warn_ampere_external_unlocker_dlss() {
     );
 }
 
+/// Whether `load_mods` takes the file at `path`: a `.dll` or an `.asi`, by
+/// its last extension. A mod the launcher turned off is renamed to
+/// `<name>.off` (`x.asi.off`) and so is not taken.
+fn is_mod_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("asi"))
+}
+
 /// Loads `.dll` and `.asi` mods from `<clancy-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\clancy\mods`.
 pub fn load_mods() {
     if std::env::var("CLANCY_NO_MODS").is_ok_and(|v| v.trim() == "1") {
@@ -376,12 +384,7 @@ pub fn load_mods() {
         let mut found: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension().is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("asi")
-                    })
-            })
+            .filter(|p| p.is_file() && is_mod_file(p))
             .collect();
         found.sort();
         for path in found {
@@ -623,6 +626,16 @@ mod fg_choice_tests {
         assert!(!should_use_builtin_unlocker(false, true, Arch::Ada));
         assert!(!should_use_builtin_unlocker(false, true, Arch::Blackwell));
         assert!(!should_use_builtin_unlocker(true, false, Arch::Ada));
+    }
+
+    #[test]
+    fn only_dll_and_asi_files_are_mods_and_a_mod_turned_off_is_not() {
+        for name in ["a.dll", "b.asi", "C.DLL", "d.Asi", "e.x.asi"] {
+            assert!(is_mod_file(Path::new(name)), "{name}");
+        }
+        for name in ["a.dll.off", "b.asi.off", "c.ASI.OFF", "d.ini", "dll", "e.asi.bak", "f"] {
+            assert!(!is_mod_file(Path::new(name)), "{name}");
+        }
     }
 
     #[test]
