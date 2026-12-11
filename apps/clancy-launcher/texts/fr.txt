@@ -111,6 +111,7 @@ m_no_layer = clancy.exe est introuvable.
 m_no_zip = Aucun zip n'a été créé (pas encore de journaux ?).
 m_nv_heap = Votre carte NVIDIA conserve par défaut les shaders compilés dans un tas de 512 MB, trop petit pour ce jeu : il peut planter avec « Device Lost » (0x887A0005) au bout d'un moment.\n\nPour le passer à 2048 MB (pour clancy.exe uniquement), faites un clic droit sur nvidia-shader-heap.cmd dans le dossier de Clancy > Exécuter en tant qu'administrateur. Une seule fois suffit.\n\nOuvrir le dossier maintenant ? (Non : la question ne sera plus posée.)
 m_nv_heap_crash = Le jeu s'est fermé avec la carte graphique arrêtée (« Device Lost »), et le tas de shaders NVIDIA est toujours à 512 MB : une cause fréquente de ce plantage sur NVIDIA.
+m_nv_heap_lost = Le tas de shaders NVIDIA pour clancy.exe était réglé à 2048 MB et il est revenu aux 512 MB du pilote : installer ou changer le pilote NVIDIA le réinitialise.
 m_rebar = Resizable BAR est désactivé sur ce PC : le jeu fonctionne, mais chaque image met plus de temps à être préparée.\n\n{0}\n\nLe jeu démarre maintenant. Ce message ne s'affiche qu'une fois ; l'état de la page Jeu continue de l'indiquer.
 m_reco = Pour ce PC ({0}) :\n\n{1}\n\nAppliquer ces réglages ? (Un point de départ selon la mémoire de la carte et l'écran ; vous pourrez tout modifier ensuite.)
 m_reco_first = Clancy peut régler ses options pour ce PC ({0}) :\n\n{1}\n\nLes appliquer maintenant ? (La page Jeu conserve la suggestion : Réglages recommandés.)

@@ -111,6 +111,7 @@ m_no_layer = 找不到 clancy.exe。
 m_no_zip = 未建立 zip（還沒有記錄？）。
 m_nv_heap = 你的 NVIDIA 顯示卡預設將編譯好的著色器存放在 512 MB 的堆積中，對本遊戲來說太小：執行一段時間後可能因「Device Lost」(0x887A0005) 而當機。\n\n若要將其設為 2048 MB（僅限 clancy.exe），請在 Clancy 資料夾中的 nvidia-shader-heap.cmd 上按右鍵 > 以系統管理員身分執行。只需一次。\n\n現在開啟該資料夾嗎？（選「否」：不再詢問。）
 m_nv_heap_crash = 遊戲因顯示卡停止回應（「Device Lost」）而關閉，且 NVIDIA 著色器堆積仍為 512 MB：這是 NVIDIA 顯示卡上此類當機的常見原因。
+m_nv_heap_lost = clancy.exe 的 NVIDIA 著色器堆積曾設為 2048 MB，現已回到驅動程式預設的 512 MB：安裝或更換 NVIDIA 驅動程式會重設此設定。
 m_rebar = 這台電腦的 Resizable BAR 已關閉：遊戲可以執行，但每個影格的準備時間更長。\n\n{0}\n\n遊戲現在啟動。此提示只顯示一次；「遊戲」頁的「狀態」會繼續顯示。
 m_reco = 針對這台電腦（{0}）：\n\n{1}\n\n套用這些設定嗎？（這是依顯示卡記憶體與螢幕給出的起點，之後可隨意變更。）
 m_reco_first = Clancy 可以為這台電腦（{0}）設定選項：\n\n{1}\n\n現在套用嗎？（「遊戲」頁會保留此建議：建議設定。）

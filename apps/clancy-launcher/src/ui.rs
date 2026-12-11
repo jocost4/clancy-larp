@@ -877,8 +877,10 @@ impl App {
     }
 
     /// NVIDIA's shader heap for `clancy.exe`: asked about while it is under 1 GB (and once more
-    /// after a crash with the card stopped, where it was declined). Never blocks the start:
-    /// true when it asks, the start going on from either answer.
+    /// after a crash with the card stopped, where it was declined). Once set it is read again
+    /// at each start: installing or changing the NVIDIA driver drops the profile, and the heap
+    /// is back at 512 MB with nothing said before the game. Never blocks the start: true when
+    /// it asks, the start going on from either answer.
     fn nv_heap(&mut self, layer: &crate::paths::Layer) -> bool {
         let mut again = false;
         if self.s.get("nv_heap") == "declined"
@@ -889,7 +891,8 @@ impl App {
             self.s.set("nv_heap_crash", crash.when.to_string());
             again = true;
         }
-        if (self.s.get("nv_heap") != "ask" && !again) || !self.has_nvidia {
+        let lost = self.s.get("nv_heap") == "done";
+        if (self.s.get("nv_heap") != "ask" && !lost && !again) || !self.has_nvidia {
             return false;
         }
         let Some(mb) = services::nv_heap_mb(layer) else { return false };
@@ -897,7 +900,16 @@ impl App {
             self.s.set("nv_heap", "done");
             return false;
         }
-        let ask = if again { format!("{}\n\n{}", self.t("m_nv_heap_crash"), self.t("m_nv_heap")) } else { self.t("m_nv_heap").to_owned() };
+        // Set before and gone now: asked as at first ("No" declines it, as there).
+        self.s.set("nv_heap", "ask");
+        let first = if again {
+            "m_nv_heap_crash"
+        } else if lost {
+            "m_nv_heap_lost"
+        } else {
+            ""
+        };
+        let ask = if first.is_empty() { self.t("m_nv_heap").to_owned() } else { format!("{}\n\n{}", self.t(first), self.t("m_nv_heap")) };
         self.ask_or(ask, Kind::Info, Then::NvHeap(true), Then::NvHeap(false));
         true
     }

@@ -111,6 +111,7 @@ m_no_layer = clancy.exe was not found.
 m_no_zip = No zip was made (no logs yet?).
 m_nv_heap = Your NVIDIA card keeps compiled shaders in a heap of 512 MB by default, too small for this game: it can crash with "Device Lost" (0x887A0005) after a while.\n\nTo set it to 2048 MB (for clancy.exe only), right-click nvidia-shader-heap.cmd in the Clancy folder > Run as administrator. Once is enough.\n\nOpen the folder now? (No: not asked again.)
 m_nv_heap_crash = The game closed with the graphics card stopped ("Device Lost"), and the NVIDIA shader heap is still at 512 MB: a common cause of that crash on NVIDIA.
+m_nv_heap_lost = The NVIDIA shader heap for clancy.exe was set to 2048 MB, and is back at the driver's 512 MB: installing or changing the NVIDIA driver resets it.
 m_rebar = Resizable BAR is off on this PC, so the game runs, but each frame takes longer to prepare.\n\n{0}\n\nThe game starts now. This note is shown once; the Game page's Status shows it.
 m_reco = For this PC ({0}):\n\n{1}\n\nApply these? (A starting point by the card's memory and the screen; change anything afterwards.)
 m_reco_first = Clancy can set its options for this PC ({0}):\n\n{1}\n\nApply them now? (The Game page keeps the suggestion: Recommended settings.)

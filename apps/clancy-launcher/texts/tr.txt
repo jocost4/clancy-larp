@@ -111,6 +111,7 @@ m_no_layer = clancy.exe bulunamadı.
 m_no_zip = Zip oluşturulmadı (henüz günlük yok mu?).
 m_nv_heap = NVIDIA kartınız derlenmiş gölgelendiricileri varsayılan olarak 512 MB'lık bir yığında tutar; bu oyun için bu çok küçüktür: bir süre sonra "Device Lost" (0x887A0005) hatasıyla çökebilir.\n\nBunu 2048 MB'a ayarlamak için (yalnızca clancy.exe için) Clancy klasöründeki nvidia-shader-heap.cmd dosyasına sağ tıklayıp > Yönetici olarak çalıştır'ı seçin. Bir kez yeterlidir.\n\nKlasör şimdi açılsın mı? (Hayır: bir daha sorulmaz.)
 m_nv_heap_crash = Oyun ekran kartı durduğu için kapandı ("Device Lost") ve NVIDIA gölgelendirici yığını hâlâ 512 MB: bu, NVIDIA'da bu çökmenin yaygın bir nedenidir.
+m_nv_heap_lost = clancy.exe için NVIDIA gölgelendirici yığını 2048 MB olarak ayarlanmıştı ve sürücünün 512 MB değerine geri döndü: NVIDIA sürücüsünü kurmak veya değiştirmek bu ayarı sıfırlar.
 m_rebar = Bu bilgisayarda Resizable BAR kapalı: oyun çalışır, ama her karenin hazırlanması daha uzun sürer.\n\n{0}\n\nOyun şimdi başlıyor. Bu not yalnızca bir kez gösterilir; Oyun sayfasındaki Durum bunu göstermeye devam eder.
 m_reco = Bu bilgisayar için ({0}):\n\n{1}\n\nBunlar uygulansın mı? (Kart belleğine ve ekrana göre bir başlangıç noktası; sonra istediğinizi değiştirin.)
 m_reco_first = Clancy seçeneklerini bu bilgisayara göre ayarlayabilir ({0}):\n\n{1}\n\nŞimdi uygulansın mı? (Oyun sayfası öneriyi saklar: Önerilen ayarlar.)
