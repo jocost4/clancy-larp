@@ -154,7 +154,7 @@ mod writers;
 mod list_boundary_bench;
 
 pub use host::{dred_after_crash, 
-    WindowMessageHandler, alt_enter, ask_borderless, borderless_status, dispatch_presenter_message, host_adapter,
+    WindowMessageHandler, alt_enter, ask_borderless, borderless_status, dispatch_presenter_message, erase_background, host_adapter,
     on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report, on_wine, set_borderless, set_vsync,
 };
 pub use output_mode::{set_default_present_cap, set_present_size};

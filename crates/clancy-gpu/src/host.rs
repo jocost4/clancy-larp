@@ -17736,6 +17736,9 @@ extern "system" fn window_proc(
         // A handled WM_SETCURSOR must return TRUE to stop child-window fallback.
         return LRESULT(isize::from(message == WM_SETCURSOR));
     }
+    if erase_background(hwnd.0, message, wparam.0) {
+        return LRESULT(1);
+    }
     // SAFETY: the default handling for our window.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
@@ -17895,6 +17898,45 @@ fn report_key_switch(switched: Option<&fn(bool)>) {
     if let Some(switched) = switched {
         switched(borderless);
     }
+}
+
+/// For the procedure of a window the picture may be shown in (the title's,
+/// through `clancy-hle`, or ours), before anything else sees `message`: true
+/// if it is `WM_ERASEBKGND`, which is then answered here and goes no
+/// further (the procedure returns 1, erased). The client area is filled
+/// black in the device context the message names; without a usable
+/// context or client rectangle nothing is erased and this is false.
+///
+/// The default procedure erases with the class's brush, and a title's
+/// class may name `COLOR_WINDOW + 1`, white in the light theme. The window
+/// is erased whenever part of it is uncovered again, as when Alt+Tab
+/// brings it back, and what the brush paints can show until the swap
+/// chain's next picture: SDR white over an HDR10 picture, most visible
+/// where the title presents slowly, as on its pause screen.
+pub fn erase_background(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize) -> bool {
+    use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH, HDC};
+    if message != WM_ERASEBKGND {
+        return false;
+    }
+    let hdc = HDC(wparam as *mut std::ffi::c_void);
+    let mut client = RECT::default();
+    // SAFETY: the device context and window the system named for this
+    // message, on the window's thread; a stock brush, never deleted.
+    unsafe {
+        if hdc.is_invalid() || GetClientRect(HWND(hwnd), &mut client).is_err() {
+            return false;
+        }
+        FillRect(hdc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+    }
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+        tracing::info!(
+            hwnd = format_args!("{hwnd:p}"),
+            shown_in = hwnd as usize == SHOWN_IN.load(Ordering::Acquire),
+            "window: background erased black, not with its class's brush (first 8 said)"
+        );
+    }
+    true
 }
 
 /// How a window was before [`switch_borderless`] made it cover its monitor.
@@ -18232,6 +18274,7 @@ mod presenter_window_proc_tests {
 }
 
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+    use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
     const CLASS: PCWSTR = w!("clancy");
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
@@ -18242,6 +18285,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             ..Default::default()
         };
         RegisterClassExW(&class);
@@ -18266,6 +18310,61 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             Some(instance.into()),
             None,
         )
+    }
+}
+
+#[cfg(test)]
+mod erase_tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{
+        BLACK_BRUSH, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetPixel, GetStockObject, PatBlt, ReleaseDC, SelectObject, WHITENESS,
+    };
+
+    #[test]
+    fn erase_background_answers_only_its_message_and_fills_black() {
+        let hwnd = make_window(64, 48).expect("a window");
+        // SAFETY: the test's own window, a memory device context, all
+        // released before the test ends.
+        unsafe {
+            assert_eq!(
+                GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND),
+                GetStockObject(BLACK_BRUSH).0 as usize,
+                "the layer's own window class erases black"
+            );
+            let screen = GetDC(Some(hwnd));
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, 64, 48);
+            let old = SelectObject(dc, bitmap.into());
+            assert!(PatBlt(dc, 0, 0, 64, 48, WHITENESS).as_bool());
+            assert!(!erase_background(hwnd.0, WM_PAINT, dc.0 as usize));
+            assert!(
+                !erase_background(hwnd.0, WM_ERASEBKGND, 0),
+                "no device context: nothing erased"
+            );
+            assert_ne!(
+                GetPixel(dc, 4, 4).0,
+                0,
+                "other messages leave the surface alone"
+            );
+            assert!(erase_background(hwnd.0, WM_ERASEBKGND, dc.0 as usize));
+            assert_eq!(GetPixel(dc, 4, 4).0, 0, "erased black");
+            assert!(PatBlt(dc, 0, 0, 64, 48, WHITENESS).as_bool());
+            assert_eq!(
+                SendMessageW(hwnd, WM_ERASEBKGND, Some(WPARAM(dc.0 as usize)), None),
+                LRESULT(1)
+            );
+            assert_eq!(
+                GetPixel(dc, 4, 4).0,
+                0,
+                "the layer's window procedure erases black"
+            );
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(Some(hwnd), screen);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
 
