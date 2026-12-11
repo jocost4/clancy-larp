@@ -16020,7 +16020,8 @@ impl Host {
         // its place). Presents to a dead window show nothing, so the visible
         // one stayed white: make the swap chain again for the current window.
         if let Some(p) = presenter.as_ref()
-            && !window_alive(p.hwnd)
+            // IsWindow alone can succeed for a recycled handle.
+            && (SHOWN_IN.load(Ordering::Acquire) != p.hwnd.0 as usize || !window_alive(p.hwnd))
         {
             tracing::warn!(
                 hwnd = format_args!("{:p}", p.hwnd.0),
@@ -16031,9 +16032,8 @@ impl Host {
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
-            // Not the window shown in any more: until a swap chain is made
-            // for another, the helpers that read it find none.
-            SHOWN_IN.store(0, Ordering::Release);
+            // Also retire windows whose destruction we did not observe.
+            window_destroyed(p.hwnd.0);
             *presenter = None;
         }
         if presenter.is_none() {
@@ -16505,6 +16505,91 @@ fn the_largest_visible_window_is_the_titles() {
 
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The window the swap chain presents into, or null before there is one.
+pub fn presentation_hwnd() -> *mut std::ffi::c_void {
+    SHOWN_IN.load(Ordering::Acquire) as *mut _
+}
+
+/// Retire a presentation window on `WM_NCDESTROY`, before the next Present.
+/// A helper's destruction or a late notification for the previous window
+/// must leave the current presentation window alone.
+pub fn window_destroyed(hwnd: *mut std::ffi::c_void) {
+    clear_if_shown(&SHOWN_IN, HWND(hwnd));
+}
+
+fn clear_if_shown(shown: &std::sync::atomic::AtomicUsize, hwnd: HWND) {
+    let _ = shown.compare_exchange(hwnd.0 as usize, 0, Ordering::Release, Ordering::Relaxed);
+}
+
+/// Whether a close request targets the swap chain's window. During startup
+/// or replacement, use the same visible window the presenter would pick.
+pub fn is_title_window(hwnd: *mut std::ffi::c_void) -> bool {
+    matches_title_window(HWND(hwnd), &SHOWN_IN, title_window)
+}
+
+fn matches_title_window(
+    hwnd: HWND,
+    shown: &std::sync::atomic::AtomicUsize,
+    startup_window: impl FnOnce() -> Option<HWND>,
+) -> bool {
+    let recorded = || {
+        let raw = shown.load(Ordering::Acquire);
+        (raw != 0).then_some(HWND(raw as *mut _))
+    };
+    let target = recorded().or_else(|| {
+        let candidate = startup_window();
+        // The renderer can publish a swap chain while EnumWindows runs.
+        recorded().or(candidate)
+    });
+    target == Some(hwnd)
+}
+
+#[test]
+fn a_replacement_can_close_before_the_next_present() {
+    use std::sync::atomic::AtomicUsize;
+
+    let old = HWND(std::ptr::without_provenance_mut(1));
+    let new = HWND(std::ptr::without_provenance_mut(2));
+    let shown = AtomicUsize::new(old.0 as usize);
+
+    // A close can arrive after destruction and before Present records the replacement.
+    clear_if_shown(&shown, old);
+    assert!(matches_title_window(new, &shown, || Some(new)));
+    assert!(!matches_title_window(old, &shown, || Some(new)));
+
+    // A late cleanup of the old window cannot erase a newer publication.
+    shown.store(new.0 as usize, Ordering::Release);
+    clear_if_shown(&shown, old);
+    assert!(matches_title_window(new, &shown, || None));
+}
+
+#[test]
+fn close_follows_the_presenter_during_startup_and_window_changes() {
+    use std::sync::atomic::AtomicUsize;
+
+    // Opaque handle values. No window hierarchy or global presenter is needed.
+    let title = HWND(std::ptr::without_provenance_mut(1));
+    let other = HWND(std::ptr::without_provenance_mut(2));
+    let shown = AtomicUsize::new(0);
+    assert!(!matches_title_window(title, &shown, || None));
+    assert!(matches_title_window(title, &shown, || Some(title)));
+    assert!(!matches_title_window(other, &shown, || Some(title)));
+
+    // A newly recorded window takes priority over the startup candidate.
+    assert!(!matches_title_window(other, &shown, || {
+        shown.store(title.0 as usize, Ordering::Release);
+        Some(other)
+    }));
+    let unexpected = || panic!("a recorded HWND should skip enumeration");
+    assert!(matches_title_window(title, &shown, unexpected));
+    assert!(!matches_title_window(other, &shown, unexpected));
+    shown.store(other.0 as usize, Ordering::Release);
+    assert!(!matches_title_window(title, &shown, unexpected));
+    assert!(matches_title_window(other, &shown, unexpected));
+    shown.store(0, Ordering::Release);
+    assert!(matches_title_window(title, &shown, || Some(title)));
+}
 
 /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
@@ -17794,6 +17879,9 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == WM_NCDESTROY {
+        window_destroyed(hwnd.0);
+    }
     if handle_presenter_window_proc(hwnd.0, message, wparam.0, lparam.0) {
         // A handled WM_SETCURSOR must return TRUE to stop child-window fallback.
         return LRESULT(isize::from(message == WM_SETCURSOR));
@@ -18196,11 +18284,14 @@ mod presenter_window_proc_tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        HWND, LPARAM, LRESULT, SC_KEYMENU, SC_RESTORE, SHOWN_IN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-        WM_SETCURSOR, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WPARAM, WindowMessageHandler,
-        dispatch_presenter_message, handle_presenter_window_proc, on_presenter_message,
-        window_proc,
+        CreateWindowExW, DestroyWindow, GA_ROOT, GetAncestor, GetParent, HWND, LPARAM, LRESULT,
+        SC_KEYMENU, SC_RESTORE, SHOWN_IN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_LBUTTONDOWN,
+        WM_MOUSEMOVE, WM_SETCURSOR, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WPARAM, WS_CHILD,
+        WS_OVERLAPPED, WS_POPUP, WindowMessageHandler, dispatch_presenter_message,
+        handle_presenter_window_proc, is_title_window, on_presenter_message, presentation_hwnd,
+        window_destroyed, window_proc,
     };
+    use windows::core::w;
 
     static PRESENTER_TEST_LOCK: Mutex<()> = Mutex::new(());
     static RECORDED: Mutex<Vec<(usize, u32, usize, isize)>> = Mutex::new(Vec::new());
@@ -18332,6 +18423,112 @@ mod presenter_window_proc_tests {
         RECORDED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         assert!(!dispatch_presenter_message(fake_hwnd, WM_LBUTTONDOWN, 1, 2));
         assert!(RECORDED.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+    }
+
+    /// A real window of the predefined STATIC class, destroyed on drop.
+    struct RealWindow(HWND);
+
+    impl RealWindow {
+        fn new(parent: Option<HWND>, style: WINDOW_STYLE) -> Self {
+            // SAFETY: a predefined class and NUL-terminated names; `parent`
+            // is null or a live window owned by the test; no menu or data.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("clancy close target test"),
+                    style,
+                    0,
+                    0,
+                    1,
+                    1,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("create a real test window");
+            Self(hwnd)
+        }
+    }
+
+    impl Drop for RealWindow {
+        fn drop(&mut self) {
+            // SAFETY: this test's own live window, destroyed once; children
+            // are declared after their parents, so they drop first.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    /// Real HWNDs through the recorded presentation window: publishing one
+    /// in `SHOWN_IN` makes only it the close target, `window_destroyed`
+    /// retires only that exact handle, and a late destroy notification for
+    /// a replaced window cannot clear its replacement. (The opaque-handle
+    /// tests above cover `matches_title_window` itself; this covers the
+    /// same predicate against User32 windows.)
+    #[test]
+    fn recorded_real_hwnd_is_the_only_close_target_and_survives_late_destroy() {
+        let _lock = PRESENTER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let owner = RealWindow::new(None, WS_OVERLAPPED);
+        let presentation = RealWindow::new(Some(owner.0), WS_POPUP); // owned top-level
+        let helper = RealWindow::new(Some(owner.0), WS_POPUP); // owned top-level helper
+        let unrelated = RealWindow::new(None, WS_OVERLAPPED); // unrelated top-level
+        let child = RealWindow::new(Some(owner.0), WS_CHILD);
+        let replacement = RealWindow::new(None, WS_OVERLAPPED);
+
+        // The windows are the categories they claim to be. SAFETY: all are
+        // live; these only read User32 parentage.
+        unsafe {
+            assert_eq!(GetParent(presentation.0).expect("owned window has a parent"), owner.0);
+            assert_eq!(GetParent(child.0).expect("child has a parent"), owner.0);
+            assert_eq!(GetAncestor(presentation.0, GA_ROOT), presentation.0);
+            assert_eq!(GetAncestor(helper.0, GA_ROOT), helper.0);
+            assert_eq!(GetAncestor(unrelated.0, GA_ROOT), unrelated.0);
+            assert_eq!(GetAncestor(replacement.0, GA_ROOT), replacement.0);
+            assert_eq!(GetAncestor(child.0, GA_ROOT), owner.0);
+        }
+
+        let prev_shown_in = SHOWN_IN.load(Ordering::Acquire);
+        SHOWN_IN.store(presentation.0.0 as usize, Ordering::Release);
+        // Restores the previous recording even if an assertion panics.
+        let _restore_shown_in = ShownInGuard(prev_shown_in);
+
+        // Only the recorded presentation window is the close target.
+        assert_eq!(presentation_hwnd(), presentation.0.0);
+        assert!(is_title_window(presentation.0.0));
+        assert!(!is_title_window(helper.0.0));
+        assert!(!is_title_window(unrelated.0.0));
+        assert!(!is_title_window(child.0.0));
+        assert!(!is_title_window(owner.0.0));
+
+        // A helper's destruction does not retire the presentation window.
+        window_destroyed(helper.0.0);
+        assert_eq!(presentation_hwnd(), presentation.0.0);
+        assert!(is_title_window(presentation.0.0));
+
+        // The presentation window's own destruction does.
+        window_destroyed(presentation.0.0);
+        assert!(presentation_hwnd().is_null());
+
+        // A replacement is published; the old window's late destroy
+        // notification must not clear it.
+        SHOWN_IN.store(replacement.0.0 as usize, Ordering::Release);
+        assert!(is_title_window(replacement.0.0));
+        assert!(!is_title_window(presentation.0.0));
+        window_destroyed(presentation.0.0);
+        assert_eq!(presentation_hwnd(), replacement.0.0);
+        assert!(is_title_window(replacement.0.0));
+        assert!(!is_title_window(presentation.0.0));
+    }
+
+    struct ShownInGuard(usize);
+
+    impl Drop for ShownInGuard {
+        fn drop(&mut self) {
+            SHOWN_IN.store(self.0, Ordering::Release);
+        }
     }
 }
 
