@@ -1,13 +1,15 @@
 //! The Clancy launcher (`Clancy Launcher.exe`): what `launcher.ps1` did, as a native window with
 //! no script behind it.
 //!
-//! Arguments: `--lang en|pt` (the launcher's language, over `launcher.ini`); `--page 0..5` (the
+//! Arguments: `--lang en|pt` (the launcher's language, over `launcher.ini`); `--page 0..6` (the
 //! page it opens on); `--dry-run` (no window: prints what PLAY would write and start, to the
 //! console it was started from); `--update` (no window: what the update button does, told
 //! there); `--get-deps` (no window: the DLLs a new folder is offered, fetched and checked).
 #![windows_subsystem = "windows"]
 
 mod deps;
+mod mods;
+mod optiscaler;
 mod paths;
 mod play;
 mod services;
@@ -34,7 +36,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([940.0, 720.0])
-            .with_min_inner_size([760.0, 480.0])
+            .with_min_inner_size([760.0, 500.0])
             .with_title("Clancy")
             .with_icon(std::sync::Arc::new(ui::window_icon())),
         centered: true,

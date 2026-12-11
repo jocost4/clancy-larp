@@ -50,6 +50,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("metrics", "off"),
     ("pipelines_all", "off"),
     ("pipeline_wait", "off"),
+    ("mods", "on"),
     ("extra", ""),
     ("reco_version", ""),
     ("driver_dismissed", ""),

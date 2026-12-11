@@ -40,6 +40,9 @@ iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "d
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
+# 7z archives read in the launcher (OptiScaler's release; Windows 10's tar has no 7z):
+# pure Rust, Apache-2.0; LZMA, LZMA2 and BCJ2 only (no default features).
+sevenz-rust2 = { version = "0.20.2", default-features = false }
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
 # The `clancy` binary's global allocator (MIT; Microsoft's mimalloc, built
