@@ -26,9 +26,10 @@
 //! one, group memory, a barrier) is refused with its reason, and the program keeps its other
 //! forms.
 
-use std::collections::{HashMap, HashSet};
-
-use super::{Attr, Bin, Inst, Module, Op, Rmw, Term, Ty, TypeDef, V, for_each_operand, map_operands, pred, successors};
+use super::{
+    Attr, Bin, FxHashMap, FxHashSet, Inst, Module, Op, Rmw, Term, Ty, TypeDef, V, for_each_operand, map_operands,
+    pred, successors,
+};
 
 type Why = &'static str;
 
@@ -146,9 +147,9 @@ struct Pairing<'m> {
     /// The joins.
     joins: Vec<bool>,
     /// The two lanes' values of an instruction, where they are not the instruction itself.
-    map: HashMap<u32, [V; 2]>,
+    map: FxHashMap<u32, [V; 2]>,
     /// The ballots of the first and of the second lanes, by the 64-lane ballot.
-    ballots: HashMap<u32, [V; 2]>,
+    ballots: FxHashMap<u32, [V; 2]>,
     /// Phis whose operands are named when every block is done: (phi, lane).
     later: Vec<(u32, usize)>,
     /// The console lane and the console thread index of the thread's two lanes.
@@ -298,7 +299,7 @@ impl Module {
         }
 
         // what the rewrite cannot carry
-        let mut ballots: HashSet<u32> = HashSet::new();
+        let mut ballots: FxHashSet<u32> = FxHashSet::default();
         for &b in &rpo {
             for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
                 let inst = &self.insts[i as usize];
@@ -422,8 +423,8 @@ impl Module {
             head,
             join,
             joins,
-            map: HashMap::new(),
-            ballots: HashMap::new(),
+            map: FxHashMap::default(),
+            ballots: FxHashMap::default(),
             later: Vec::new(),
             lane: [lane_a, lane_b],
             flat: [flat_a, flat_b],
@@ -607,8 +608,8 @@ impl Pairing<'_> {
         let own = |m: &Module, i: u32| matches!(m.dx_code(i), Some(WAVE_LANE_INDEX | FLAT_THREAD_ID));
         let first_join = self.m.new_block();
         // the second lane's copy, from the instructions as they came
-        let copy: HashMap<usize, usize> = region.iter().map(|&x| (x, self.m.new_block())).collect();
-        let mut local: HashMap<u32, V> = HashMap::new();
+        let copy: FxHashMap<usize, usize> = region.iter().map(|&x| (x, self.m.new_block())).collect();
+        let mut local: FxHashMap<u32, V> = FxHashMap::default();
         for &x in &region {
             let cx = copy[&x];
             for i in self.m.blocks[x].phis.clone() {
