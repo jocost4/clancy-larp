@@ -1,6 +1,6 @@
 # Frame generation: what clancy does itself, and the OptiScaler + MFG Unlocker setup
 
-clancy generates frames itself (F10 → **Frame generation** and **Frame generator**). This page says what works on which card, and how to add **OptiScaler** and **MFG Unlocker** yourself for 2x–6x on RTX 20/30 cards.
+clancy generates frames itself (F10 → **Frame generation** and **Frame generator**). This page says what works on which card, and how to add **OptiScaler** and **MFG Unlocker** for 2x–6x on RTX 20/30 cards: from the launcher's Mods page, or yourself.
 
 The OptiScaler + MFG Unlocker method for clancy was worked out and tested by **maraciuca** and **ProcyonVan** (Fluxer thread *Frame Generation Method | MFG Unlocker & Optiscaler*, pack: [chelugrasu/clancycity_mfg](https://github.com/chelugrasu/clancycity_mfg)). Thank you both.
 
@@ -23,7 +23,21 @@ How it works: clancy gives DLSS frame generation's inputs (depth, motion vectors
 
 Needs: Windows 11 (Windows 10 is untested), an NVIDIA RTX card, a recent driver, clancy started once, and DLSS as the upscaler.
 
-The file list below is the pack's, traced back to each file's own release (the pack's DLLs are byte-identical to OptiScaler 0.9.5 and MFG Unlocker 1.7.3). The pack's users report it working on v1.2.6 and v1.3.0 with RTX 2070, 2080, 3070 and 3080 at 1080p.
+### From the launcher (1.7.6 and later)
+
+The launcher installs it for you: **Mods** page → **Frame generation: OptiScaler** → on (offered on NVIDIA cards only; on AMD and Intel cards it does nothing, Streamline being NVIDIA's). It asks first, then:
+
+- downloads OptiScaler 0.9.5 from its own release (`Optiscaler_0.9.5-final.20261116.7z`, 70,418,897 bytes, SHA-256 `77e3ed76bed04e1fb32bacb5a72799ff172f3da22ed5231c0cf3e84fe6761662`) and checks its size and SHA-256, then each file taken from it (Intel's two also by Intel's signature);
+- puts into `Clancy\bin\`: `OptiScaler.dll` as `dxgi.dll`, `OptiScaler.ini` with the lines of *`OptiScaler.ini`* below set (the rest as shipped), `libxess_fg.dll`, `libxell.dll`, and Intel's licence with a note on OptiScaler's (GPL-3.0) in `bin\optiscaler-licenses\`;
+- fetches NVIDIA Streamline 2.14.16 into `bin\streamline\` if it is not there yet.
+
+**MFG Unlocker** (3x–6x) is a second switch under it, off by default: it downloads MFG Unlocker 1.7.3 from its release (`MFGUnlocker-v1.7.3.zip`, SHA-256 checked; MIT, not signed) and puts `MFGUnlocker.dll` into `bin\` as `winmm.dll`, with its licence and notice.
+
+What it installed is listed with each file's SHA-256 in `bin\optiscaler-installed.txt`. Turning the switch off removes those files where they are unchanged; a file changed since (an `OptiScaler.ini` saved from OptiScaler's menu) is left and named. A `dxgi.dll`, `OptiScaler.ini`, `libxess_fg.dll`, `libxell.dll` or `winmm.dll` already in `bin\` that the launcher did not put there (an OptiScaler copied by hand, another mod) is never written over: the launcher says so and installs nothing. These files come from OptiScaler's and MFG Unlocker's own releases under their own licences; Clancy's zip does not carry them.
+
+Then set F10 (or the launcher's Quality page) as in *In the game* below. The steps by hand follow, for other versions or another folder.
+
+**By hand.** The file list below is the pack's, traced back to each file's own release (the pack's DLLs are byte-identical to OptiScaler 0.9.5 and MFG Unlocker 1.7.3). The pack's users report it working on v1.2.6 and v1.3.0 with RTX 2070, 2080, 3070 and 3080 at 1080p.
 
 ### Files, and where each comes from
 
@@ -78,7 +92,7 @@ $env:CLANCY_FG_BACKEND   = 'ngx'  # keep clancy's own frame generation path
 
 ### Removing it
 
-Delete from `Clancy\bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxess_fg.dll`, `libxell.dll`, `libxess.dll`, `RTXMFG-*`, `RTX40MFG-*`, and `D3D12_Optiscaler\` if you added it. The game then runs as before.
+Installed from the launcher: turn the switch off on the Mods page. Installed by hand: delete from `Clancy\bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxess_fg.dll`, `libxell.dll`, `libxess.dll`, `RTXMFG-*`, `RTX40MFG-*`, and `D3D12_Optiscaler\` if you added it. The game then runs as before.
 
 ## 3. Known issues
 

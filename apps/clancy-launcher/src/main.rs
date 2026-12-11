@@ -9,6 +9,7 @@
 
 mod deps;
 mod mods;
+mod optiscaler;
 mod paths;
 mod play;
 mod services;
