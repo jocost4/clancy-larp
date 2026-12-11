@@ -3221,14 +3221,16 @@ static DRAG_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
 /// instead of turning the camera, like the classic PC "mouse control for flying".
 static FLIGHT_MOUSE: AtomicBool = AtomicBool::new(false);
 
-/// Where the puzzle drag has put each stick (raw, before the dead-zone clear).
+/// Where the puzzle drag has put each stick (raw, before the dead-zone clear),
+/// and whether the right drag is the one pressed last.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct DragSticks {
     left: Option<(f32, f32)>,
     right: Option<(f32, f32)>,
+    right_newest: bool,
 }
 
-static DRAG: Mutex<DragSticks> = Mutex::new(DragSticks { left: None, right: None });
+static DRAG: Mutex<DragSticks> = Mutex::new(DragSticks { left: None, right: None, right_newest: false });
 
 /// The stick's place after `dx`, `dy` mouse counts: `range` counts make a
 /// full stick, mouse up is stick up (unless `invert_y`), and it stays inside
@@ -3259,6 +3261,27 @@ fn advance_drag(slot: &mut Option<(f32, f32)>, held: bool, dx: f32, dy: f32, ran
     let pos = drag_step(slot.unwrap_or((0.0, 0.0)), dx, dy, range, invert_y);
     *slot = Some(pos);
     Some(drag_output(pos))
+}
+
+/// Advances both drags. With both held, the mouse moves only the one pressed
+/// last and the other stays where it was left, so a two-stick puzzle
+/// (hotwiring: each stick held at its own spot) can be set one stick at a time.
+fn advance_drags(d: &mut DragSticks, left_held: bool, right_held: bool, dx: f32, dy: f32, range: f32, invert_y: bool) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
+    if right_held && d.right.is_none() {
+        d.right_newest = true;
+    }
+    if left_held && d.left.is_none() {
+        d.right_newest = false;
+    }
+    let both = left_held && right_held;
+    let (left_moves, right_moves) = (!both || !d.right_newest, !both || d.right_newest);
+    let delta = |moves: bool| if moves { (dx, dy) } else { (0.0, 0.0) };
+    let (ldx, ldy) = delta(left_moves);
+    let (rdx, rdy) = delta(right_moves);
+    (
+        advance_drag(&mut d.left, left_held, ldx, ldy, range, invert_y),
+        advance_drag(&mut d.right, right_held, rdx, rdy, range, invert_y),
+    )
 }
 
 fn drag_range() -> f32 {
@@ -3522,11 +3545,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let invert_y = INVERT_Y.load(Ordering::Relaxed);
     let (left_drag, right_drag) = {
         let mut d = DRAG.lock().unwrap_or_else(|e| e.into_inner());
-        let range = drag_range();
-        (
-            advance_drag(&mut d.left, left_drag_held, dx, dy, range, invert_y),
-            advance_drag(&mut d.right, right_drag_held, dx, dy, range, invert_y),
-        )
+        advance_drags(&mut d, left_drag_held, right_drag_held, dx, dy, drag_range(), invert_y)
     };
     // With the direct camera (CLANCY_MOUSE_CAMERA=direct) live, the mouse turns the camera
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
@@ -4639,6 +4658,22 @@ mod tests {
         assert_eq!(slot, None);
         let again = advance_drag(&mut slot, true, 0.0, 0.0, 400.0, false);
         assert_eq!(again, Some((0.0, 0.0)), "a new hold starts centered");
+    }
+
+    #[test]
+    fn with_both_drags_held_the_mouse_moves_only_the_one_pressed_last() {
+        let mut d = DragSticks::default();
+        let (left, right) = advance_drags(&mut d, true, false, 400.0, 0.0, 400.0, false);
+        assert!(left.is_some_and(|l| (l.0 - 1.0).abs() < 1e-5) && right.is_none());
+        let (left, right) = advance_drags(&mut d, true, true, -400.0, 0.0, 400.0, false);
+        assert!(left.is_some_and(|l| (l.0 - 1.0).abs() < 1e-5), "the left stick stays right");
+        assert!(right.is_some_and(|r| (r.0 + 1.0).abs() < 1e-5), "the right stick goes left");
+        let (left, right) = advance_drags(&mut d, true, true, 0.0, -400.0, 400.0, false);
+        assert!(left.is_some_and(|l| (l.0 - 1.0).abs() < 1e-5));
+        assert!(right.is_some_and(|r| r.1 > 0.5), "the newest drag keeps the mouse");
+        let (left, right) = advance_drags(&mut d, true, false, 0.0, 400.0, 400.0, false);
+        assert!(right.is_none());
+        assert!(left.is_some_and(|l| l.1 < -0.5), "alone again, the left drag takes the mouse back");
     }
 
     #[test]
