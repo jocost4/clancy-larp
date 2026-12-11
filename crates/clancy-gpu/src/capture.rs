@@ -490,11 +490,13 @@ static TARGETS: std::sync::Mutex<Vec<(usize, std::sync::Arc<crate::resource::Hos
 #[cfg(feature = "diagnostics")]
 fn dumped(window: u64) -> bool {
     static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Read `CLANCY_DUMP_TARGETS` first: behind `||` (and behind `recorded`
+    // and `folder`) it was never read -- and never warned on an unknown
+    // word -- while no frame was recorded, no folder was set, or a frame
+    // was asked for on demand.
+    let all = *ALL.get_or_init(|| clancy_core::switch::on("CLANCY_DUMP_TARGETS"));
     // `recorded` first: its `listed` is what finds the file.
-    recorded(window).is_some_and(|frame| {
-        folder().is_some()
-            && (on_demand(frame) || *ALL.get_or_init(|| clancy_core::switch::on("CLANCY_DUMP_TARGETS")))
-    })
+    recorded(window).is_some_and(|frame| folder().is_some() && (on_demand(frame) || all))
 }
 
 #[cfg(feature = "diagnostics")]
