@@ -372,6 +372,24 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
     (there, back)
 }
 
+/// The barrier that initialises every subresource of `texture`, a
+/// texture placed in a heap and not used yet, in host layout `layout`, the
+/// one it was made in: from the undefined layout with the discard flag
+/// (`crate::poolheap::init_on`).
+pub(crate) fn discard_whole(texture: &ID3D12Resource, layout: u32) -> Texture {
+    use windows::core::Interface;
+    // D3D12_TEXTURE_BARRIER_FLAG_DISCARD (d3d12.h).
+    const DISCARD: u32 = 0x1;
+    Texture {
+        sync: [SYNC_NONE, SYNC_ALL],
+        access: [ACCESS_NO_ACCESS, ACCESS_COMMON],
+        layout: [LAYOUT_UNDEFINED, layout],
+        resource: texture.as_raw(),
+        sub: WHOLE,
+        flags: DISCARD,
+    }
+}
+
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
 /// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.

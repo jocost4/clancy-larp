@@ -182,6 +182,50 @@ fn reuse() -> bool {
     *ON
 }
 
+/// `CLANCY_ALIAS_INIT=1`: each texture placed in the pool's heap is
+/// initialised (a barrier from the undefined layout to the one it was made
+/// in, with the discard flag) on the graphics queue ahead of the first
+/// submission after it was made ([`to_init`], `crate::host`
+/// `pool_init_send`). D3D12 asks it of a placed texture before its first
+/// use (`CreatePlacedResource`: a target or depth texture is cleared,
+/// discarded or copied into whole first); a committed one comes ready.
+/// The title, whose pool memory on the console needs nothing of the sort,
+/// takes a target into use at its first frame with no discard. On a
+/// budget under the pool's own memory (8 GB cards), 12 of 54 runs lost the
+/// device at the world's first frames with the pool shared, 0 of 30 with
+/// it unshared (committed), and 1 of 15 with every member placed apart
+/// (`CLANCY_ALIAS_OWN` every format). Off by default until measured.
+pub(crate) fn init_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = std::env::var("CLANCY_ALIAS_INIT").as_deref().map(str::trim) == Ok("1");
+        if on {
+            tracing::info!("alias pool: each member placed in its heap is initialised (discarded) ahead of its first use (CLANCY_ALIAS_INIT=1)");
+        }
+        on
+    });
+    *ON
+}
+
+/// Textures placed in the pool's heap and not initialised yet, with the
+/// host layout each was made in ([`init_on`]).
+static TO_INIT: std::sync::Mutex<Vec<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u32)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Texture `texture`, just placed in the pool's heap in host layout
+/// `layout`, is initialised ahead of the next submission ([`init_on`]).
+pub(crate) fn to_init(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) {
+    TO_INIT.lock().unwrap_or_else(|e| e.into_inner()).push((texture.clone(), layout));
+}
+
+/// The textures [`to_init`] gave since the last call.
+pub(crate) fn take_to_init() -> Vec<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u32)> {
+    let mut all = TO_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *all)
+}
+
 /// The most heaps of let-go layouts kept for [`reuse`]: the last few
 /// placements (a mode and back finds the heap of the size it needs).
 const SPARES: usize = 3;
