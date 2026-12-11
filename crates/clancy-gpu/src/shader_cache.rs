@@ -1,17 +1,24 @@
 //! Translated shaders kept on disk (decision 0003): under the configured
-//! cache folder, keyed by the container's content, by the translator
-//! that translated it (the BLAKE3 of its sources and settings, [`build`]),
-//! and by the rules by hash that apply to the container's program
-//! (`clancy_shader::emit::rules_for`), so a changed translator never serves
-//! an old translation, one that did not change keeps its translations
-//! through a rebuild, and a rule by hash edited, added or removed translates
-//! again only the programs it applies to. Entries go through
-//! `clancy-pipeline`'s content-addressed cache, which writes them
+//! cache folder, keyed by the container's content, by the translator that
+//! translated it ([`translator_key`]), and by the rules by hash that apply to
+//! the container's program (`clancy_shader::emit::rules_for`), so a changed
+//! translator never serves an old translation, one that did not change keeps
+//! its translations through a rebuild, and a rule by hash edited, added or
+//! removed translates again only the programs it applies to. Entries go
+//! through `clancy-pipeline`'s content-addressed cache, which writes them
 //! atomically; an entry that does not read back is translated again.
 //!
+//! The translator is known by one of two keys (docs/shader-cache.md):
+//! - where the release tool's manifest holds (`clancy_shader::emit::key`: made
+//!   for this build's sources, this host's settings among its profiles, the
+//!   program in its corpus), by the host's settings and the epoch at which the
+//!   program's output last changed: an update that changes no program's output
+//!   keeps every translation;
+//! - anywhere else, by the text of the translator's sources and the host's
+//!   settings ([`build`]): any edit to them translates everything again.
+//!
 //! The entry is our own encoding of [`HostShader`]: a field added to it
-//! must be added to `encode` and `decode` too (entries of older builds
-//! are ignored anyway).
+//! must be added to `encode` and `decode` too, and [`FORMAT`] raised.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -41,12 +48,17 @@ pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
 }
 
-/// What identifies this translator: the BLAKE3 of its sources
-/// (`clancy_shader::sources`: the rules by hash are not among them, each
-/// program's key takes its own, [`cached`]), of this file (the entries' encoding),
-/// and of the translation settings it runs with (the loop limit, the view heap's null slot and the
-/// end of the title's slots there, the clean-up passes, and every
-/// `CLANCY_` switch a translation reads, `clancy_shader::SWITCHES`).
+/// The entries' encoding ([`encode`], [`decode`]), raised whenever it changes: part of
+/// every key in place of this file's text, so an edit here that leaves the encoding as it was
+/// keeps every translation.
+const FORMAT: u32 = 1;
+
+/// What identifies this translator where no manifest holds: the BLAKE3 of its core sources
+/// (`clancy_shader::sources`: the rules by hash are not among them, each program's key takes
+/// its own, [`cached`]), of the entries' [`FORMAT`] and of every setting the translation runs
+/// with on this host (`clancy_shader::emit::key::host_settings`: the GPU as the device told the
+/// translator, the view heap's limits, the clean-up passes, the loop limit and every `CLANCY_`
+/// switch a translation reads).
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
@@ -58,72 +70,106 @@ fn build() -> &'static [u8; 32] {
             );
         }
         let mut hash = blake3::Hasher::new();
-        for source in clancy_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
+        for source in clancy_shader::sources() {
             // A checkout with CRLF line ends builds the same code; it must get the same
             // key. Sources without '\r' hash exactly as before.
             let source = lf_line_ends(source);
             hash.update(&(source.len() as u64).to_le_bytes());
             hash.update(source.as_bytes());
         }
-        hash.update(&limit.to_le_bytes());
-        // So are the view heap's null slot (it differs by host GPU) and the
-        // null slot that ends the title's slots there (it follows from the
-        // host's own regions, `descriptor/host.rs`): a translation cached
-        // with another clamp must not be served.
-        crate::descriptor::host::probe_view_limit();
-        hash.update(&clancy_shader::emit::view_heap_limit().to_le_bytes());
-        hash.update(&clancy_shader::emit::view_title_limit().to_le_bytes());
-        // And whether the host runs waves of 32 (wave64 programs are made
-        // for them then), whether AMD BVH atomic fences are active, and the
-        // switches whose default differs under Wine (`CLANCY_LOOP_EXIT`,
-        // `CLANCY_JOIN_EDGES`): their names in `SWITCHES` below see only what
-        // the environment says.
-        hash.update(&[
-            u8::from(clancy_shader::emit::host_uses_wave32()),
-            u8::from(clancy_shader::emit::bvh_fences_enabled()),
-            u8::from(clancy_shader::emit::heap_first_lane()),
-            u8::from(clancy_shader::emit::quad_live_on()),
-            u8::from(clancy_shader::emit::coherent_views_enabled()),
-            u8::from(clancy_shader::emit::loop_exit()),
-            u8::from(clancy_shader::emit::join_edges()),
-        ]);
-        // And whether functions return from one block (under Wine).
-        hash.update(&[u8::from(clancy_shader::emit::single_return())]);
-        // And the programs whose heap indices are marked non-uniform: their default list
-        // depends on the host (RDNA 2), not only on CLANCY_HEAP_NONUNIFORM.
-        for program in clancy_shader::emit::heap_nonuniform_programs() {
-            hash.update(&program.to_le_bytes());
-        }
-        hash.update(&clancy_shader::emit::host_float_bits().to_le_bytes());
-        // And whether the host is NVIDIA's, whose graphics stages read user
-        // data at rows the driver cannot know (`clancy_shader::emit::USER_ZERO`).
-        hash.update(&[u8::from(clancy_shader::emit::host_nvidia())]);
-        // So are the switches a translation reads: without them here a
-        // run with a translator switch set is served the translations an
-        // earlier run of the same executable cached with the switch unset.
-        for name in clancy_shader::SWITCHES {
-            hash.update(name.as_bytes());
-            hash.update(b"=");
-            if let Some(value) = std::env::var_os(name) {
-                hash.update(value.as_encoded_bytes());
-            }
-            hash.update(&[0]);
-        }
-        // And `CLANCY_NO_LIVE_QUADS` as it comes out on this host, an AMD card's default
-        // included (the host device is made by now, as for the fences above): nothing when
-        // it takes no program, so the keys of other hosts stay as they were.
-        if let Some(value) = clancy_shader::emit::no_live_quads_key() {
-            hash.update(b"CLANCY_NO_LIVE_QUADS=");
-            hash.update(value.as_bytes());
-            hash.update(&[0]);
-        }
-        if clancy_shader::emit::rt_omm() {
-            hash.update(b"CLANCY_RT_OMM=1\0");
-        }
-        // And which clean-up passes ran over the translated code.
-        hash.update(&clancy_shader::emit::shader_opt().to_le_bytes());
+        hash.update(&FORMAT.to_le_bytes());
+        hash.update(host_settings().as_bytes());
         *hash.finalize().as_bytes()
     })
+}
+
+/// The host's translation settings (`clancy_shader::emit::key::host_settings`), read once the
+/// view heap's limits are known: they differ by host GPU (`descriptor::host::probe_view_limit`),
+/// and a translation cached with another clamp must not be served.
+fn host_settings() -> &'static str {
+    static SETTINGS: OnceLock<String> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        crate::descriptor::host::probe_view_limit();
+        clancy_shader::emit::key::host_settings()
+    })
+}
+
+/// Where the manifest holds on this host, the part of every key it gives (its baseline, the
+/// host's signature and [`FORMAT`]); `None` keys every program on the sources ([`build`]).
+/// Read once, and said once in the log, with why where it does not hold.
+fn manifest_base() -> Option<&'static [u8; 32]> {
+    static BASE: OnceLock<Option<[u8; 32]>> = OnceLock::new();
+    BASE.get_or_init(|| {
+        use clancy_shader::emit::key;
+        let m = key::manifest();
+        let settings = host_settings();
+        let signature = key::signature_of(settings);
+        let base = base_for(m, key::sources_digest(), &signature);
+        match (&base, m.profiles.iter().find(|p| p.signature == signature)) {
+            (Some(_), Some(profile)) => tracing::info!(
+                epoch = m.epoch,
+                profile = %profile.name,
+                programs = m.programs.len(),
+                "shader cache: translations keyed by the translator's version (the release check's manifest holds here)"
+            ),
+            _ if !key::manifest_is_current() => tracing::info!(
+                "shader cache: translations keyed by the translator's sources (no release check was made for this build)"
+            ),
+            _ => tracing::info!(
+                settings,
+                "shader cache: translations keyed by the translator's sources (the release check did not translate for this host's settings)"
+            ),
+        }
+        base
+    })
+    .as_ref()
+}
+
+/// [`manifest_base`] of the manifest `m` for a build whose sources digest is `sources`, on a
+/// host of the signature `signature`.
+fn base_for(m: &clancy_shader::emit::key::Manifest, sources: &str, signature: &str) -> Option<[u8; 32]> {
+    if !m.holds_for(sources, signature) {
+        return None;
+    }
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"clancy translation by epoch\0");
+    hash.update(m.baseline.as_bytes());
+    hash.update(&[0]);
+    hash.update(signature.as_bytes());
+    hash.update(&[0]);
+    hash.update(&FORMAT.to_le_bytes());
+    Some(*hash.finalize().as_bytes())
+}
+
+/// The translator's part of a program's key where a manifest holds: its base ([`base_for`]) and
+/// the epoch of the program's last change. Not the sources: a program whose output no run saw
+/// change keeps its key through every edit to them.
+fn by_epoch(base: &[u8; 32], epoch: u32) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(base);
+    hash.update(&epoch.to_le_bytes());
+    *hash.finalize().as_bytes()
+}
+
+/// The translator's part of `container`'s key and the digest of the rules that apply to it:
+/// by its epoch where the manifest holds on this host and lists the program (the rules without
+/// the scoped sources' text, which the release check translated with), by the sources
+/// ([`build`]) and the rules with that text anywhere else.
+fn translator_key(container: &[u8]) -> ([u8; 32], [u8; 32]) {
+    use clancy_shader::emit::{self, key};
+    if let Some(base) = manifest_base()
+        && let Some(epoch) = key::manifest().epoch_of(key::program_hash(container))
+    {
+        return (by_epoch(base, epoch), emit::rules_for_versioned(container));
+    }
+    (*build(), emit::rules_for(container))
+}
+
+/// The digest of a translation as the cache keeps it: what the release tool compares between
+/// runs (`clancy shader-manifest`), so any change to an entry is a change of the program's
+/// output.
+pub fn entry_digest(shader: &HostShader) -> [u8; 32] {
+    *blake3::hash(&encode(shader)).as_bytes()
 }
 
 /// `source` with every CRLF made LF, borrowed when it has none: the cache key must not
@@ -157,21 +203,24 @@ fn translation(
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
     match CACHE.get() {
-        Some(cache) => cached(
-            cache,
-            id,
-            build(),
-            clancy_shader::emit::host_uses_wave32(),
-            clancy_shader::emit::differs_by_diagnostics(container),
-            &clancy_shader::emit::rules_for(container),
-            container,
-            translate,
-        ),
+        Some(cache) => {
+            let (translator, rules) = translator_key(container);
+            cached(
+                cache,
+                id,
+                &translator,
+                clancy_shader::emit::host_uses_wave32(),
+                clancy_shader::emit::differs_by_diagnostics(container),
+                &rules,
+                container,
+                translate,
+            )
+        }
         None => translate(container),
     }
 }
 
-/// The cache entry's converter: the build, host wave mode, diagnostics mark,
+/// The cache entry's converter: the translator's key, host wave mode, diagnostics mark,
 /// rules and container in ([`KEYED`] bytes before the container), the encoded
 /// translation out. `ran` tells a miss from a hit.
 struct Translate<F> {
@@ -197,8 +246,8 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     }
 }
 
-/// The key's bytes before the container: the build, the host wave mode, the
-/// diagnostics mark and the rules.
+/// The key's bytes before the container: the translator's key ([`translator_key`]), the
+/// host wave mode, the diagnostics mark and the rules.
 const KEYED: usize = 32 + 1 + 1 + 32;
 
 /// `diagnostics`: whether this build's translation of the container is one a
@@ -212,14 +261,14 @@ const KEYED: usize = 32 + 1 + 1 + 32;
 fn cached(
     cache: &Cache,
     id: &'static str,
-    build: &[u8; 32],
+    translator: &[u8; 32],
     wave32: bool,
     diagnostics: bool,
     rules: &[u8; 32],
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
+    let input = [&translator[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
         id,
@@ -586,7 +635,75 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
 
 #[cfg(test)]
 mod tests {
-    use super::lf_line_ends;
+    use super::{base_for, by_epoch, lf_line_ends};
+    use clancy_shader::emit::key::{Manifest, Profile};
+
+    const P: u64 = 0x0123_4567_89ab_cdef;
+    const Q: u64 = 0x1111_2222_3333_4444;
+
+    /// A manifest made for the sources `sources`, with the profiles `amd` and `nvidia` and the
+    /// programs given.
+    fn manifest(sources: &str, programs: &[(u64, u32)]) -> Manifest {
+        Manifest {
+            sources: sources.into(),
+            baseline: "b0".into(),
+            epoch: programs.iter().map(|p| p.1).max().unwrap_or(0),
+            profiles: vec![
+                Profile { name: "amd".into(), signature: "sig-amd".into(), settings: "amd=1".into() },
+                Profile { name: "nvidia".into(), signature: "sig-nv".into(), settings: "nvidia=1".into() },
+            ],
+            programs: programs.to_vec(),
+        }
+    }
+
+    /// The translator's part of `program`'s key as [`super::translator_key`] makes it, `None`
+    /// where it keys on the sources.
+    fn key(m: &Manifest, sources: &str, signature: &str, program: u64) -> Option<[u8; 32]> {
+        let base = base_for(m, sources, signature)?;
+        Some(by_epoch(&base, m.epoch_of(program)?))
+    }
+
+    #[test]
+    fn an_unchanged_program_keeps_its_key_through_an_edit_to_the_sources() {
+        // The release before and the one after: other sources, each checked by its own run,
+        // which found P unchanged.
+        let before = manifest("s1", &[(P, 0), (Q, 0)]);
+        let after = manifest("s2", &[(P, 0), (Q, 1)]);
+        let k = key(&before, "s1", "sig-amd", P).expect("the manifest holds");
+        assert_eq!(key(&after, "s2", "sig-amd", P), Some(k));
+        // On each host its own.
+        assert_ne!(key(&after, "s2", "sig-nv", P), Some(k));
+    }
+
+    #[test]
+    fn a_program_whose_output_changed_gets_a_new_key() {
+        let before = manifest("s1", &[(P, 0), (Q, 0)]);
+        let after = manifest("s2", &[(P, 0), (Q, 1)]);
+        let k = key(&before, "s1", "sig-amd", Q).expect("the manifest holds");
+        let changed = key(&after, "s2", "sig-amd", Q).expect("the manifest holds");
+        assert_ne!(k, changed);
+        // And once more at the next change.
+        let later = manifest("s3", &[(P, 0), (Q, 2)]);
+        assert_ne!(key(&later, "s3", "sig-amd", Q), Some(changed));
+        // A series begun again meets none of the earlier one's keys.
+        let again = Manifest { baseline: "b1".into(), ..before.clone() };
+        assert_ne!(key(&again, "s1", "sig-amd", P), key(&before, "s1", "sig-amd", P));
+    }
+
+    #[test]
+    fn the_sources_key_where_the_manifest_does_not_hold() {
+        let m = manifest("s1", &[(P, 0)]);
+        // Another build's sources: an edit no run checked.
+        assert_eq!(base_for(&m, "s2", "sig-amd"), None);
+        // A host whose settings no profile has.
+        assert_eq!(base_for(&m, "s1", "sig-intel"), None);
+        // A program outside the corpus.
+        assert!(base_for(&m, "s1", "sig-amd").is_some());
+        assert_eq!(key(&m, "s1", "sig-amd", Q), None);
+        // No run yet, or a damaged manifest.
+        assert_eq!(base_for(&Manifest::default(), "", ""), None);
+        assert_eq!(base_for(&Manifest::parse("format 1\nsources s1\nbogus line\n"), "s1", "sig-amd"), None);
+    }
 
     #[test]
     fn crlf_sources_hash_like_lf_ones() {

@@ -1,165 +1,261 @@
-//! What the shader cache keys a translation on in place of the translator's
-//! sources ([`crate::SOURCES`]), on a host whose settings the check tool
-//! verified (clancy-gpu's `shader_manifest`, `translation-manifest.txt`):
+//! What the shader cache keys a translation on in place of the translator's sources, where a
+//! release checked that its translations are what it says (clancy-gpu `shader_cache`).
 //!
-//! - [`EPOCH`]: raised by hand for a change to what the translation makes
-//!   on every host.
-//! - [`REVISIONS`]: one for each code path only some hosts take, raised by
-//!   hand for a change to what that path makes. A revision goes into the
-//!   key only on a host that takes its path ([`active`]): a change to the
-//!   RDNA 2 path translates again on RDNA 2 hosts and nowhere else.
-//! - The manifest ([`MANIFEST`]), which the check tool writes and nothing
-//!   else: the sources it verified (a digest, [`crate::SOURCES`]), and for
-//!   each host profile it translated every shader of a corpus with, the
-//!   profile's settings ([`Profile::signature`]), the epoch and revisions
-//!   in effect there ([`revisions_digest`]) and the digest of what was
-//!   made. The tool refuses to write it when a profile's output changed
-//!   and neither the epoch nor a revision in effect there did.
+//! The release tool (`clancy shader-manifest`) translates every shader container of the game
+//! (the corpus) once for each host profile it can stand in for, compares each program's output
+//! with what the last run made (`translation/<profile>.digests`, kept in the repository, not in
+//! the executable), and writes the manifest ([`MANIFEST`]) this crate embeds:
 //!
-//! The cache keys on this only where the manifest is for these very
-//! sources and names the host's settings among its profiles (clancy-gpu
-//! `shader_cache`); anywhere else, and after a kept translation was found
-//! to differ from this translator's, it keys on the sources as before: a
-//! change not verified translates everything again instead of serving an
-//! old translation.
+//! - the digest of the translator's sources it translated with ([`sources_digest`]);
+//! - the host profiles it translated for, each by its settings ([`host_settings`],
+//!   [`host_signature`]);
+//! - the programs of the corpus, each with the epoch at which its output (its translation or its
+//!   quad mask variant) last changed in any profile, 0 for a program unchanged since the
+//!   baseline (the run the manifest's series began with).
+//!
+//! The cache keys a program on its epoch only where the manifest is for this build's very
+//! sources, names this host's settings among its profiles and lists the program; anywhere else
+//! it keys on the sources' text as before, so a change no run checked never serves an old
+//! translation.
+//!
+//! Every setting a translation reads that differs between hosts or runs must be in
+//! [`host_settings`]: a host whose settings match a profile's is served what that profile was
+//! checked for, so a setting missing there lets a host the tool did not stand in for share keys
+//! with one it did.
 
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-/// Raised for a change to what the translation makes on every host.
-pub const EPOCH: u32 = 1;
+/// The manifest as the release tool last wrote it.
+pub const MANIFEST: &str = include_str!("../../translation/manifest.txt");
 
-/// The code paths only some hosts take, each with its revision ([`active`]
-/// says which a host takes). Raised for a change to what that path makes.
-pub const REVISIONS: &[(&str, u32)] = &[
-    // Programs lowered with the forms for 32-lane waves (`host_uses_wave32`).
-    ("wave32", 1),
-    // A host of 64-lane waves retrying with the 32-lane forms what does not
-    // translate for 64 (`host_runs_wave64`).
-    ("wave64_retry", 1),
-    // Heap indices read as one value for the wave (`heap_first_lane`).
-    ("heap_first_lane", 1),
-    // Programs whose heap indices are marked non-uniform (`heap_nonuniform_programs`).
-    ("heap_nonuniform", 1),
-    // AMD BVH atomic fences (`bvh_fences_enabled`).
-    ("bvh_fences", 1),
-    // `CLANCY_MESH_COUNTS=exact`.
-    ("mesh_counts_exact", 1),
-    // `CLANCY_MESH_EDGE_FLAGS=1`.
-    ("mesh_edge_flags", 1),
-    // AMD: a scalar descriptor joined after a per-lane skip made non-uniform, not widened
-    // (`lower::Lower::split_join`).
-    ("amd_split_joins", 1),
-];
+/// The manifest's own encoding, raised when [`Manifest::render`] changes: a manifest of another
+/// format verifies nothing.
+pub const MANIFEST_FORMAT: u32 = 1;
 
-/// Whether this host takes the path of the revision named `name`; one not
-/// known here is taken everywhere.
-fn takes(name: &str) -> bool {
+/// The digest (hex) of every source of this crate the translation can run through: the core
+/// sources, the scoped ones and the auxiliary ones (`omm.rs` decides a ray flag), with CRLF read
+/// as LF so a checkout's line ends do not count. Broader than what the source-text key takes:
+/// an edit anywhere here needs a new run of the release tool before the manifest holds again.
+pub fn sources_digest() -> &'static str {
+    static DIGEST: OnceLock<String> = OnceLock::new();
+    DIGEST.get_or_init(|| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"clancy-shader sources\0");
+        for list in [crate::sources(), crate::scoped_sources(), crate::aux_sources()] {
+            hash.update(&(list.len() as u64).to_le_bytes());
+            for source in list {
+                let text = source.replace("\r\n", "\n");
+                hash.update(&(text.len() as u64).to_le_bytes());
+                hash.update(text.as_bytes());
+            }
+        }
+        hash.finalize().to_hex().to_string()
+    })
+}
+
+/// Every setting the translation reads that can differ between hosts or runs, as it comes out
+/// here and now, one `name=value` per setting separated by spaces: the host's GPU as the device
+/// told the translator (wave size, vendor, RDNA 2, view heap limits), the system (Wine), the
+/// build (diagnostics), what follows from those, and every switch a translation reads
+/// ([`crate::SWITCHES`], as the environment gives it; a value is written with `{:?}` so spaces
+/// in it cannot run into the next setting). Read after the host device is made.
+pub fn host_settings() -> String {
     use super::lower;
-    match name {
-        "wave32" => lower::host_uses_wave32(),
-        "wave64_retry" => lower::host_runs_wave64() && !lower::host_uses_wave32(),
-        "heap_first_lane" => lower::heap_first_lane(),
-        "heap_nonuniform" => !lower::heap_nonuniform_programs().is_empty(),
-        "bvh_fences" => lower::bvh_fences_enabled(),
-        "mesh_counts_exact" => lower::mesh_counts_exact(),
-        "mesh_edge_flags" => super::mesh_edge_flags(),
-        "amd_split_joins" => lower::host_is_amd(),
-        _ => true,
+    let mut out = String::new();
+    let mut put = |name: &str, value: &dyn std::fmt::Display| {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let _ = write!(out, "{name}={value}");
+    };
+    let flag = |on: bool| u8::from(on);
+    put("diagnostics", &flag(cfg!(feature = "diagnostics")));
+    // Only 32 and 64 select forms (`host_uses_wave32`, `host_runs_wave64`): every other width
+    // translates alike.
+    let wave = match lower::host_max_wave() {
+        32 => "32",
+        64 => "64",
+        _ => "other",
+    };
+    put("wave", &wave);
+    put("wave32", &flag(lower::host_uses_wave32()));
+    put("amd", &flag(lower::host_is_amd()));
+    put("rdna2", &flag(lower::host_rdna2()));
+    put("nvidia", &flag(lower::host_nvidia()));
+    put("wine", &flag(super::on_wine()));
+    put("float", &lower::host_float_bits());
+    put("view_heap", &super::view_heap_limit());
+    put("view_title", &super::view_title_limit());
+    put("single_return", &flag(super::single_return()));
+    put("bvh_fences", &flag(lower::bvh_fences_enabled()));
+    put("heap_first_lane", &flag(lower::heap_first_lane()));
+    put("quad_live", &flag(lower::quad_live_on()));
+    put("coherent_views", &flag(lower::coherent_views_enabled()));
+    put("loop_exit", &flag(super::loop_exit()));
+    put("join_edges", &flag(super::join_edges()));
+    let nonuniform: Vec<String> = lower::heap_nonuniform_programs().iter().map(|h| format!("{h:016x}")).collect();
+    put("heap_nonuniform", &nonuniform.join(","));
+    put("no_live_quads", &super::no_live_quads_key().unwrap_or_default());
+    put("rt_omm", &flag(super::rt_omm()));
+    put("shader_opt", &super::shader_opt());
+    put("loop_limit", &super::loop_limit());
+    for name in crate::SWITCHES {
+        match std::env::var_os(name) {
+            Some(value) => put(name, &format!("{:?}", value.to_string_lossy())),
+            None => put(name, &"-"),
+        }
     }
+    out
 }
 
-/// The revisions of the paths this host takes, in [`REVISIONS`]' order.
-pub fn active() -> Vec<(&'static str, u32)> {
-    REVISIONS.iter().copied().filter(|&(name, _)| takes(name)).collect()
+/// [`host_settings`] as the manifest names a profile by: 32 hex digits of its digest.
+pub fn host_signature() -> String {
+    signature_of(&host_settings())
 }
 
-/// The epoch and the revisions in effect on this host ([`active`]), as one
-/// digest (hex): the part of the key that stands for the translator's code.
-pub fn revisions_digest() -> String {
-    digest_of(EPOCH, &active())
-}
-
-fn digest_of(epoch: u32, active: &[(&str, u32)]) -> String {
+/// The signature of a settings text ([`host_signature`]).
+pub fn signature_of(settings: &str) -> String {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"clancy-shader epoch and revisions\0");
-    hash.update(&epoch.to_le_bytes());
-    for (name, revision) in active {
-        hash.update(name.as_bytes());
-        hash.update(&[0]);
-        hash.update(&revision.to_le_bytes());
-    }
-    hash.finalize().to_hex().to_string()
+    hash.update(b"clancy-shader host settings\0");
+    hash.update(settings.as_bytes());
+    hash.finalize().to_hex()[..32].to_owned()
 }
 
-/// The manifest as the check tool last wrote it.
-pub const MANIFEST: &str = include_str!("../../translation-manifest.txt");
+/// The number a program is known by in the manifest, the logs and the rules by hash: the first
+/// 8 bytes of the BLAKE3 of its container, big-endian (`by_hash::hash`, 16 hex digits).
+pub fn program_hash(container: &[u8]) -> u64 {
+    let h = blake3::hash(container);
+    u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
+}
 
 /// What [`MANIFEST`] says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Manifest {
-    /// The [`crate::SOURCES`] it verified.
+    /// [`sources_digest`] of the build it was made with.
     pub sources: String,
-    /// clancy-gpu's `shader_cache.rs` digest it verified (the entries' encoding).
-    pub cache_source: String,
-    /// The corpus's digest and its programs' count.
-    pub corpus: String,
+    /// What the manifest's series began with (the sources digest of its first run): in the key,
+    /// so a series begun again never meets the entries of an earlier one under the same epochs.
+    pub baseline: String,
+    /// The newest epoch: raised by a run that found a program's output changed.
+    pub epoch: u32,
     pub profiles: Vec<Profile>,
+    /// Every program of the corpus and its epoch, by hash, in order.
+    pub programs: Vec<(u64, u32)>,
 }
 
-/// One host profile the check tool translated the corpus with.
+/// One host profile the release tool translated the corpus for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
-    /// The digest of the settings the translation read there (clancy-gpu
-    /// `shader_cache::host_signature`): a host with the same uses this
-    /// profile's verification.
+    /// [`host_signature`] there.
     pub signature: String,
-    /// [`revisions_digest`] there.
-    pub revisions: String,
-    /// The digest of every program's translations there.
-    pub outputs: String,
+    /// [`host_settings`] there, for people reading the manifest.
+    pub settings: String,
 }
 
 impl Manifest {
-    /// Reads a manifest's text; lines it does not know and `#` comments are
-    /// passed over, so a damaged one verifies nothing.
+    /// Reads a manifest's text. `#` comments are passed over; a line it does not know, a
+    /// program line it cannot read or another format makes the whole manifest verify nothing
+    /// (the default), so a damaged one keys every program on the sources.
     pub fn parse(text: &str) -> Manifest {
-        let mut m = Manifest::default();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            match words.as_slice() {
-                ["sources", v] => m.sources = (*v).to_owned(),
-                ["cache_source", v] => m.cache_source = (*v).to_owned(),
-                ["corpus", v @ ..] => m.corpus = v.join(" "),
-                ["profile", name, "signature", s, "revisions", r, "outputs", o] => m.profiles.push(Profile {
-                    name: (*name).to_owned(),
-                    signature: (*s).to_owned(),
-                    revisions: (*r).to_owned(),
-                    outputs: (*o).to_owned(),
-                }),
-                _ => {}
-            }
-        }
-        m
+        Self::read(text).unwrap_or_default()
     }
 
-    /// The manifest's text ([`Manifest::parse`] reads it back).
+    fn read(text: &str) -> Option<Manifest> {
+        let mut m = Manifest::default();
+        let mut format = None;
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let mut words = line.split(' ');
+            match words.next()? {
+                "format" => format = words.next()?.parse::<u32>().ok(),
+                "sources" => m.sources = words.next()?.to_owned(),
+                "baseline" => m.baseline = words.next()?.to_owned(),
+                "epoch" => m.epoch = words.next()?.parse().ok()?,
+                "profile" => {
+                    let name = words.next()?.to_owned();
+                    let signature = words.next()?.to_owned();
+                    let settings = words.collect::<Vec<_>>().join(" ");
+                    m.profiles.push(Profile { name, signature, settings });
+                }
+                // The programs' count, for people reading the manifest; checked below.
+                "programs" => {
+                    let n: usize = words.next()?.parse().ok()?;
+                    m.programs.reserve(n.min(1 << 20));
+                }
+                hash => {
+                    if hash.len() != 16 {
+                        return None;
+                    }
+                    let program = u64::from_str_radix(hash, 16).ok()?;
+                    let epoch = match words.next() {
+                        Some(e) => e.parse().ok()?,
+                        None => 0,
+                    };
+                    m.programs.push((program, epoch));
+                }
+            }
+        }
+        if format != Some(MANIFEST_FORMAT) {
+            return None;
+        }
+        // In order and each once, so a lookup can search.
+        if !m.programs.windows(2).all(|w| w[0].0 < w[1].0) {
+            return None;
+        }
+        Some(m)
+    }
+
+    /// The manifest's text ([`Manifest::parse`] reads it back): one program a line, its epoch
+    /// after it where it is not 0.
     pub fn render(&self) -> String {
         let mut out = String::from(
-            "# The shader cache's translation manifest (clancy-shader emit::key). Written by the check tool\n\
-             # (cargo test -p clancy-gpu --release --lib shader_manifest::translation_manifest -- --ignored --nocapture),\n\
-             # never by hand: an edit makes the cache key on the sources again.\n",
+            "# The shader cache's translation manifest (clancy-shader emit::key). Written by\n\
+             # `clancy shader-manifest` (docs/shader-cache.md), never by hand: a damaged one keys every\n\
+             # program on the translator's sources again.\n",
         );
-        out.push_str(&format!("sources {}\n", self.sources));
-        out.push_str(&format!("cache_source {}\n", self.cache_source));
-        out.push_str(&format!("corpus {}\n", self.corpus));
+        let _ = writeln!(out, "format {MANIFEST_FORMAT}");
+        let _ = writeln!(out, "sources {}", self.sources);
+        let _ = writeln!(out, "baseline {}", self.baseline);
+        let _ = writeln!(out, "epoch {}", self.epoch);
         for p in &self.profiles {
-            out.push_str(&format!(
-                "profile {} signature {} revisions {} outputs {}\n",
-                p.name, p.signature, p.revisions, p.outputs
-            ));
+            let _ = writeln!(out, "profile {} {} {}", p.name, p.signature, p.settings);
+        }
+        let _ = writeln!(out, "programs {}", self.programs.len());
+        for &(program, epoch) in &self.programs {
+            if epoch == 0 {
+                let _ = writeln!(out, "{program:016x}");
+            } else {
+                let _ = writeln!(out, "{program:016x} {epoch}");
+            }
         }
         out
+    }
+
+    /// The epoch of `program`, if the manifest lists it.
+    pub fn epoch_of(&self, program: u64) -> Option<u32> {
+        let i = self.programs.binary_search_by_key(&program, |&(p, _)| p).ok()?;
+        Some(self.programs[i].1)
+    }
+
+    /// The programs listed at each epoch above 0, in order.
+    pub fn changed(&self) -> Vec<(u32, usize)> {
+        let mut by_epoch = std::collections::BTreeMap::new();
+        for &(_, epoch) in &self.programs {
+            if epoch > 0 {
+                *by_epoch.entry(epoch).or_insert(0) += 1;
+            }
+        }
+        by_epoch.into_iter().collect()
+    }
+
+    /// Whether this manifest holds for a build with the sources digest `sources` on a host of
+    /// the signature `signature`: made for those sources, and that host among its profiles.
+    pub fn holds_for(&self, sources: &str, signature: &str) -> bool {
+        !self.sources.is_empty()
+            && !self.baseline.is_empty()
+            && self.sources == sources
+            && self.profiles.iter().any(|p| p.signature == signature)
     }
 }
 
@@ -169,46 +265,8 @@ pub fn manifest() -> &'static Manifest {
     READ.get_or_init(|| Manifest::parse(MANIFEST))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_manifest_reads_back_what_it_wrote() {
-        let m = Manifest {
-            sources: "aa".into(),
-            cache_source: "bb".into(),
-            corpus: "cc 3".into(),
-            profiles: vec![
-                Profile { name: "one".into(), signature: "s1".into(), revisions: "r1".into(), outputs: "o1".into() },
-                Profile { name: "two".into(), signature: "s2".into(), revisions: "r2".into(), outputs: "o2".into() },
-            ],
-        };
-        assert_eq!(Manifest::parse(&m.render()), m);
-        // A line it does not know verifies nothing more.
-        assert_eq!(Manifest::parse("profile x signature y\nsources z").profiles, vec![]);
-    }
-
-    #[test]
-    fn a_revision_goes_in_only_where_its_path_is_taken() {
-        let none = digest_of(1, &[]);
-        assert_ne!(digest_of(2, &[]), none);
-        assert_ne!(digest_of(1, &[("wave32", 1)]), none);
-        assert_ne!(digest_of(1, &[("wave32", 2)]), digest_of(1, &[("wave32", 1)]));
-        assert_ne!(digest_of(1, &[("wave32", 1)]), digest_of(1, &[("heap_first_lane", 1)]));
-        // Every revision is of a path [`takes`] knows.
-        for (name, _) in REVISIONS {
-            assert_ne!(*name, "", "unnamed revision");
-        }
-        let names: std::collections::HashSet<_> = REVISIONS.iter().map(|(n, _)| n).collect();
-        assert_eq!(names.len(), REVISIONS.len(), "a revision named twice");
-    }
-
-    #[test]
-    fn the_manifest_in_the_tree_parses() {
-        let m = Manifest::parse(MANIFEST);
-        for p in &m.profiles {
-            assert!(!p.signature.is_empty() && !p.revisions.is_empty() && !p.outputs.is_empty(), "{p:?}");
-        }
-    }
+/// Whether the embedded manifest was made with this build's sources (whatever the host).
+pub fn manifest_is_current() -> bool {
+    let m = manifest();
+    !m.baseline.is_empty() && m.sources == sources_digest()
 }

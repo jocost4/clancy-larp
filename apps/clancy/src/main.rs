@@ -23,6 +23,7 @@ mod nvprofile;
 mod pieces;
 mod run;
 mod shader;
+mod shader_manifest;
 mod subrender;
 mod translate;
 mod ultrawide;
@@ -282,6 +283,35 @@ enum Command {
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
     },
+    /// The release check of the shader cache's key (docs/shader-cache.md): translate every
+    /// shader container found (default: the game directory, `CLANCY_GAME_DIR`) for each host
+    /// profile, compare each program's output with the last run's and write the manifest the
+    /// cache keys on and the profiles' digests.
+    ShaderManifest {
+        paths: Vec<PathBuf>,
+        /// The folder of the manifest and the digests: the repository's
+        /// `crates/clancy-shader/translation`.
+        #[arg(long, default_value = "crates/clancy-shader/translation")]
+        dir: PathBuf,
+        /// Only this profile (repeatable; default: every one). A profile left out is not in
+        /// the manifest: its hosts key on the translator's sources.
+        #[arg(long = "profile", value_name = "NAME")]
+        profiles: Vec<String>,
+        /// Translate each profile twice and stop if any program comes out otherwise.
+        #[arg(long)]
+        check: bool,
+        /// Only the first N containers by hash (to try the tool: the manifest then covers
+        /// only those).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        /// Worker threads (default: every logical core).
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
+    },
+    /// Print the translator's version the shader cache keys on (`key manifest
+    /// <baseline>.<epoch>` with the programs changed at each epoch, or `key sources
+    /// <digest>`). For the launcher.
+    ShaderKey,
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -462,6 +492,18 @@ fn main() -> Result<()> {
                 clancy_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+        }
+        Command::ShaderManifest {
+            paths,
+            dir,
+            profiles,
+            check,
+            limit,
+            jobs,
+        } => shader_manifest::run(paths, dir, profiles, check, limit, jobs.map(std::num::NonZeroUsize::get)),
+        Command::ShaderKey => {
+            shader_manifest::print_key();
+            Ok(())
         }
         Command::Run {
             exe,

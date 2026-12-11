@@ -517,6 +517,19 @@ pub(super) fn tag13_gate(program: &crate::native::NativeProgram, host_wave32: bo
 /// `intersect.rs` for BVH ops, `lower/perm.rs` for `v_perm_b32`/`v_movrel*`,
 /// and `counted.rs` for backward branches); [`NO_RULES`] when none applies.
 pub fn rules_for(container: &[u8]) -> [u8; 32] {
+    rules_for_with(container, true)
+}
+
+/// [`rules_for`] without the text of the scoped sources: what the shader cache keys a program
+/// on where a manifest holds (`super::key`). There the scoped sources are among those the
+/// release tool translated the corpus with, and a program whose output an edit to them changed
+/// has a new epoch; an edit that changed none of them must not translate again every program
+/// that runs through them (`counted.rs` is in every program with a loop).
+pub fn rules_for_versioned(container: &[u8]) -> [u8; 32] {
+    rules_for_with(container, false)
+}
+
+fn rules_for_with(container: &[u8], scoped_sources: bool) -> [u8; 32] {
     let Ok(c) = Container::parse(container) else {
         return NO_RULES;
     };
@@ -524,7 +537,18 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     let program = super::translated_program(&c).ok();
     let r = rules(&c);
     let may_retry_wave32 = super::lower::host_runs_wave64() && !super::host_uses_wave32();
-    host_rules_digest(h, program.as_ref(), r, may_retry_wave32)
+    host_rules_digest_with(h, program.as_ref(), r, may_retry_wave32, scoped_sources)
+}
+
+/// [`host_rules_digest_with`] with the scoped sources' text, as [`rules_for`] takes it.
+#[cfg(test)]
+fn host_rules_digest(
+    h: u64,
+    program: Option<&crate::native::NativeProgram>,
+    r: Rules,
+    may_retry_wave32: bool,
+) -> [u8; 32] {
+    host_rules_digest_with(h, program, r, may_retry_wave32, true)
 }
 
 /// [`rules_digest`] on this host. `may_retry_wave32`: the host's widest waves are 64 lanes
@@ -533,21 +557,44 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
 /// that retry runs through (the 32-lane CODE rules, `own_bits.rs`, `bitcode/pairs.rs`) are
 /// then in the digest as well, or an edit to them alone would serve the retried programs a
 /// translation made before it. The digest is the host's own wherever the two agree.
-fn host_rules_digest(
+/// `scoped_sources`: the scoped sources' text in the digest ([`rules_for`]), or their tags
+/// alone ([`rules_for_versioned`]).
+fn host_rules_digest_with(
     h: u64,
     program: Option<&crate::native::NativeProgram>,
     r: Rules,
     may_retry_wave32: bool,
+    scoped_sources: bool,
 ) -> [u8; 32] {
     let digest = |host_wave32: bool| {
-        rules_digest(
-            h,
-            program,
-            r,
-            host_wave32,
-            #[cfg(test)]
-            None,
-        )
+        if scoped_sources {
+            rules_digest(
+                h,
+                program,
+                r,
+                host_wave32,
+                #[cfg(test)]
+                None,
+            )
+        } else {
+            let none = &[0u8; 32];
+            rules_digest_with_scoped(
+                h,
+                program,
+                r,
+                host_wave32,
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+                #[cfg(test)]
+                None,
+            )
+        }
     };
     let own = digest(super::host_uses_wave32());
     if !may_retry_wave32 {

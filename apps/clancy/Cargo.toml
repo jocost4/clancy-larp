@@ -28,6 +28,11 @@ clancy-tracy.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
 
+[dev-dependencies]
+# The synthetic shader containers of `shader_manifest`'s tests (`clancy-shader`'s page-boundary
+# fixture packs their code).
+zlib-rs.workspace = true
+
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
