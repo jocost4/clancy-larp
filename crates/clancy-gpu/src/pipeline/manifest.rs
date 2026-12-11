@@ -45,6 +45,8 @@ const VERSION: &[u8] = b"warm-manifest-v1";
 const IDENTITY: usize = 32;
 const HEADER: usize = MAGIC.len() + IDENTITY;
 const RECORD: usize = 32;
+/// [`load`]'s word for a manifest of another identity.
+const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
@@ -67,6 +69,28 @@ const RUNTIME_ONLY: [&str; 15] = [
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CLANCY_PRELOAD_", "CLANCY_LOG_"];
+/// Nor do these folders and files, which say where clancy keeps or finds
+/// things outside the title's pipelines: its data, the blobs' folder (which
+/// is in the identity as the folder itself), captures, the input script,
+/// controls, and the upscaler, frame generation and pad libraries. Moving
+/// one, or only quoting it differently, changed the hash and kept no
+/// manifest before (the paths themselves are still read by their own code,
+/// with its own rules). Not
+/// `CLANCY_SHADER_REPLACE`, whose replacements a description is made from, nor
+/// `CLANCY_GAME_DIR`, the title itself.
+const PLACES: [&str; 11] = [
+    "CLANCY_DATA_DIR",
+    "CLANCY_CACHE_DIR",
+    "CLANCY_CAPTURE",
+    "CLANCY_INPUT_SCRIPT",
+    "CLANCY_CONTROLS_INI",
+    "CLANCY_DLSS_PATH",
+    "CLANCY_FSR_PATH",
+    "CLANCY_DITTOSR_PATH",
+    "CLANCY_STREAMLINE_DIR",
+    "CLANCY_SDL_PATH",
+    "CLANCY_MFG_UNLOCKER_DLL",
+];
 
 /// `CLANCY_WARM_MANIFEST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +187,7 @@ pub(crate) fn load() {
     let (entries, found) = match std::fs::read(&path) {
         Ok(bytes) => match decode(&bytes, &identity) {
             Some(entries) => (entries, "this build's"),
-            None => (Entries::new(), "another build's, replaced at the next save"),
+            None => (Entries::new(), STALE),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Entries::new(), "none"),
         Err(e) => {
@@ -179,6 +203,14 @@ pub(crate) fn load() {
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
         tracing::info!(entries = count, ?mode, ms, "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed");
+    } else if found == STALE {
+        // Every pipeline is then described again (a minute or more): say
+        // so where a release build's log shows it.
+        tracing::info!(
+            ?mode,
+            ms,
+            "pipeline warm manifest: made under another build, driver or another setting a pipeline depends on; not used, written anew"
+        );
     } else {
         tracing::debug!(file = found, ?mode, ms, "pipeline warm manifest: no entries");
     }
@@ -545,6 +577,7 @@ fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("CLANCY_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
+        && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
 
@@ -658,6 +691,37 @@ mod tests {
         for knob in RUNTIME_ONLY {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
+        for place in PLACES {
+            assert!(!affects_blobs(OsStr::new(place)), "{place}");
+        }
+        // Whole names only: a longer name that starts with one still counts.
+        assert!(affects_blobs(OsStr::new("CLANCY_INPUT_SCRIPT_2")));
+        assert!(affects_blobs(OsStr::new("CLANCY_CAPTURE_WORLD")));
+    }
+
+    /// A run with its data, captures and input script somewhere else (as a
+    /// test harness or a second install does) keeps the manifest.
+    #[test]
+    fn moving_clancys_own_folders_reuses_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let mut moved = base.clone();
+        moved.env.extend(blob_env(
+            [
+                ("CLANCY_DATA_DIR", "D:\\runs\\a\\data"),
+                ("CLANCY_CAPTURE", "\"D:\\runs\\a\\cap\""),
+                ("CLANCY_INPUT_SCRIPT", "0:A;3:A"),
+                ("CLANCY_DLSS_PATH", "D:\\dlss"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+        ));
+        let entries = decode(&bytes, &moved.identity()).expect("a folder invalidated the manifest");
+        assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        // A shader replacement folder still does.
+        let mut replaced = base.clone();
+        replaced.env.extend(blob_env([(OsString::from("CLANCY_SHADER_REPLACE"), OsString::from("D:\\r"))].into_iter()));
+        assert!(decode(&bytes, &replaced.identity()).is_none());
     }
 
     fn name(n: u8) -> [u8; 16] {
