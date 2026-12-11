@@ -2650,6 +2650,16 @@ fn map_route(wheel_only: bool, message: u32) -> MapRoute {
     MapRoute { let_go: true, to_map }
 }
 
+/// Whether the open map keeps the mouse captured, no cursor showing: with
+/// `CLANCY_MAP_MOUSE=wheel`, or while a pad is what the player used last (one
+/// playing on the pad has no use for the Windows cursor on the map). A
+/// deliberate mouse move, a click or the wheel makes the mouse the last device,
+/// and the map lets it go from the next message on.
+#[cfg(any(windows, test))]
+fn map_keeps_mouse(wheel_only: bool, last: Option<super::LastInput>) -> bool {
+    wheel_only || matches!(last, Some(super::LastInput::Pad | super::LastInput::PlayStationPad))
+}
+
 #[cfg(windows)]
 fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
@@ -2721,7 +2731,7 @@ pub fn handle_window_message(
         }
     }
     if on_map {
-        let route = map_route(crate::mapmouse::wheel_only(), message);
+        let route = map_route(map_keeps_mouse(crate::mapmouse::wheel_only(), super::last_input()), message);
         if route.let_go && owns_capture(target) {
             set_capture(hwnd, false);
             MAP_RELEASED.store(true, Ordering::Relaxed);
@@ -3564,8 +3574,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         (0.0, 0.0)
     } else if !rs_mouse_held && crate::mousehook::camera_live() {
         (0.0, 0.0)
-    } else if crate::mapmouse::wheel_only() && MAP_OPEN_HINT.load(Ordering::Relaxed) {
-        // On the map with `CLANCY_MAP_MOUSE=wheel` the mouse moves nothing.
+    } else if map_keeps_mouse(crate::mapmouse::wheel_only(), super::last_input()) && MAP_OPEN_HINT.load(Ordering::Relaxed) {
+        // On the map with `CLANCY_MAP_MOUSE=wheel`, or with the pad used last (the mouse
+        // still captured), the mouse moves nothing.
         (0.0, 0.0)
     } else {
         smooth_mouse_stick(dx, dy, sens, invert_y)
@@ -4001,6 +4012,19 @@ mod tests {
             assert_eq!(map_route(false, m), MapRoute { let_go: true, to_map }, "message {m:#x}");
         }
         assert_eq!(map_route(false, wm::WM_INPUT), MapRoute { let_go: true, to_map: false });
+    }
+
+    #[test]
+    fn the_map_keeps_the_mouse_while_the_pad_was_used_last() {
+        use super::super::LastInput;
+        // The full map mouse once the mouse or keyboard was used, or nothing yet.
+        assert!(!map_keeps_mouse(false, Some(LastInput::KeyboardMouse)));
+        assert!(!map_keeps_mouse(false, None));
+        // A pad used last: no cursor on the map.
+        assert!(map_keeps_mouse(false, Some(LastInput::Pad)));
+        assert!(map_keeps_mouse(false, Some(LastInput::PlayStationPad)));
+        // `CLANCY_MAP_MOUSE=wheel` keeps it whatever was used.
+        assert!(map_keeps_mouse(true, Some(LastInput::KeyboardMouse)));
     }
 
     #[test]

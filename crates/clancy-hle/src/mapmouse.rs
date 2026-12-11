@@ -8,7 +8,9 @@
 //! state.
 //!
 //! While the map is open the mouse is let go (`gameinput::mouse` releases
-//! its capture and takes it back when the map closes) and:
+//! its capture and takes it back when the map closes), unless a pad is what
+//! the player used last: then no cursor shows until the mouse is moved on
+//! purpose, clicked or wheeled. Once let go:
 //! - the map's own cursor follows the Windows cursor;
 //! - a left click (no drag) presses A: a waypoint where the cursor is, or
 //!   the blip under it;
