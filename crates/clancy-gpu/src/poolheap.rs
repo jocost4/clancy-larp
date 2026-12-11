@@ -182,7 +182,7 @@ fn reuse() -> bool {
     *ON
 }
 
-/// `CLANCY_ALIAS_INIT=1`: each texture placed in the pool's heap is
+/// `CLANCY_ALIAS_INIT` (on; `0` turns it off): each texture placed in the pool's heap is
 /// initialised (a barrier from the undefined layout to the one it was made
 /// in, with the discard flag) on the graphics queue ahead of the first
 /// submission after it was made ([`to_init`], `crate::host`
@@ -194,12 +194,13 @@ fn reuse() -> bool {
 /// budget under the pool's own memory (8 GB cards), 12 of 54 runs lost the
 /// device at the world's first frames with the pool shared, 0 of 30 with
 /// it unshared (committed), and 1 of 15 with every member placed apart
-/// (`CLANCY_ALIAS_OWN` every format). Off by default until measured.
+/// (`CLANCY_ALIAS_OWN` every format); with this on, 0 of 25, the frame
+/// times alike.
 pub(crate) fn init_on() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        let on = std::env::var("CLANCY_ALIAS_INIT").as_deref().map(str::trim) == Ok("1");
-        if on {
-            tracing::info!("alias pool: each member placed in its heap is initialised (discarded) ahead of its first use (CLANCY_ALIAS_INIT=1)");
+        let on = std::env::var("CLANCY_ALIAS_INIT").as_deref().map(str::trim) != Ok("0");
+        if !on {
+            tracing::info!("alias pool: members placed in its heap are not initialised ahead of their first use (CLANCY_ALIAS_INIT=0)");
         }
         on
     });
