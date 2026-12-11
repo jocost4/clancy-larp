@@ -326,7 +326,8 @@ extern "system" fn window_proc(
         return 0;
     }
     if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
-        return 0;
+        // DefWindowProc asks the parent first and honors its cursor only on TRUE.
+        return isize::from(message == wm::WM_SETCURSOR);
     }
     let title = {
         let mut procs = TITLE_PROCS.lock().unwrap_or_else(|e| e.into_inner());

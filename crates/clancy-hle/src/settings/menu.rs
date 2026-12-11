@@ -499,6 +499,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         } else {
             s.menu.open = true;
             super::set_menu_open(true);
+            #[cfg(windows)]
+            mouse::on_settings_opened();
             s.menu.swallow = None;
             show(s);
         }
