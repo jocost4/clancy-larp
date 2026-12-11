@@ -14196,6 +14196,21 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
     read_title(src, dst)
 }
 
+/// The first four floats for a command note, only while their CPU bytes are current.
+#[cfg(any(feature = "diagnostics", test))]
+pub(crate) fn constant_preview(at: usize) -> Option<[f32; 4]> {
+    let mut words = [[0u8; 4]; 4];
+    let bytes = words.as_flattened_mut();
+    let ownership = crate::regions::guard_cpu_read(at, bytes.len())?;
+    if !read_through_kernel(at as *const u8, bytes.as_mut_ptr(), bytes.len()) {
+        return None;
+    }
+    drop(ownership);
+    #[cfg(feature = "diagnostics")]
+    crate::regions::read_any(at, bytes.len());
+    Some(words.map(f32::from_le_bytes))
+}
+
 /// [`read_into`] with no count of reads inside buffers the GPU owns: for
 /// the one reader that is meant to read them, the upload of a taken
 /// buffer's bytes to its copy on the card (`crate::shadow`).
@@ -14214,8 +14229,6 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
 /// [`read`]; in place ([`crate::safecopy`]) only with `in_place` (the
 /// destination is memory of ours) and where the source is known readable.
 fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // In place, with no call into the system (`crate::safecopy`), where
     // the source is known readable; else the kernel, as before.
     if in_place && crate::safecopy::read(src, dst, len) {
@@ -14225,6 +14238,12 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
         crate::safecopy::not_in_place(0, len);
         crate::safecopy::step_read(crate::safecopy::how::TITLE_DST);
     }
+    read_through_kernel(src, dst, len)
+}
+
+fn read_through_kernel(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut done = 0;
     // SAFETY: the destination is mapped writable memory of `len` bytes; the
     // kernel checks the source.

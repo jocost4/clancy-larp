@@ -7790,16 +7790,46 @@ fn describe(view: Option<&View>) -> String {
             u64::from(d[10]) | u64::from(d[11]) << 32
         ),
         // The first four values, as a colour rectangle's constants are.
-        Some(View::Constant(address, size))
-            if *size >= 16 && crate::texture::committed(*address as *const u8, 16) =>
-        {
-            // Read through the kernel, not in place.
-            let mut bytes = [0u8; 16];
-            crate::host::read_into(*address as *const u8, &mut bytes);
-            let v: [f32; 4] = std::array::from_fn(|i| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap_or_default()));
-            format!("Constant({address:#x}, {size}) {v:?}")
+        Some(View::Constant(address, size)) if *size >= 16 => {
+            describe_constant(*address, *size)
         }
         Some(v) => format!("{v:?}").chars().take(60).collect(),
+    }
+}
+
+#[cfg(any(feature = "diagnostics", test))]
+fn describe_constant(address: u64, size: u32) -> String {
+    let label = format!("Constant({address:#x}, {size})");
+    match crate::host::constant_preview(address as usize) {
+        Some(values) => format!("{label} {values:?}"),
+        None => label,
+    }
+}
+
+#[cfg(test)]
+mod constant_note_tests {
+    use super::*;
+
+    #[test]
+    fn a_command_note_only_previews_constants_wholly_outside_taken_buffers() {
+        let values = [1.0_f32, 2.0, 3.0, 4.0, 5.0];
+        let address = values.as_ptr() as u64;
+        let note = || describe_constant(address, 16);
+        let label = format!("Constant({address:#x}, 16)");
+        let preview = format!("{label} [1.0, 2.0, 3.0, 4.0]");
+        // The adjacent four bytes belong to the GPU. The preview ends before them.
+        assert!(crate::regions::take(address as usize + 16, 4));
+        let adjacent = note();
+        assert!(crate::regions::untake(address as usize + 16));
+        assert_eq!(adjacent, preview);
+
+        // Only the last float overlaps. Its CPU bytes are still readable.
+        assert!(crate::regions::take(address as usize + 12, 4));
+        let overlapping = note();
+        assert!(crate::regions::untake(address as usize + 12));
+        assert_eq!(overlapping, label);
+        assert_eq!(note(), preview);
+        assert_eq!(describe_constant(0, 16), "Constant(0x0, 16)");
     }
 }
 
