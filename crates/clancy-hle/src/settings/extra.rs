@@ -322,9 +322,12 @@ pub(super) fn fixed(i: usize) -> bool {
 /// set and not blank. Every reader of these variables takes a blank value
 /// (cmd keeps the space of `set CLANCY_CONTROLS= && ...`) as unset, so it
 /// neither fixes the option here nor keeps `clancy run` from taking the
-/// menu's choice.
+/// menu's choice. A value that is not text (`to_str` fails: invalid UTF-8,
+/// or on Windows unpaired surrogates) chooses nothing either, as the
+/// `env::var` readers take it as unset -- lossily decoding it would fix the
+/// row from junk (e.g. `CLANCY_FG_BACKEND=\xFF`) the runtime never reads.
 pub fn env_chooses(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+    value.and_then(|v| v.to_str()).is_some_and(|v| !v.trim().is_empty())
 }
 
 /// The variables `clancy run` set from the menu's file (not fixed by the user).
@@ -618,6 +621,33 @@ mod tests {
         }
         for value in ["pad", " mnk ", "0"] {
             assert!(env_chooses(Some(OsStr::new(value))), "{value:?}");
+        }
+    }
+
+    /// Non-text garbage chooses nothing, as the `env::var` readers take it
+    /// as unset (and `switch::on` reads it as off): lossily decoding
+    /// `b"\xFF"` would otherwise fix the row from junk no reader sees.
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_not_utf8_leaves_the_choice_to_the_menu() {
+        use std::os::unix::ffi::OsStrExt;
+        for bytes in [&b"\xFF"[..], b"0\xFF", b"pad\xFF", b" \xFF"] {
+            let value = OsStr::from_bytes(bytes);
+            assert!(value.to_str().is_none(), "{bytes:?} is not text");
+            assert!(!env_chooses(Some(value)), "{bytes:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_variable_that_is_not_utf16_text_leaves_the_choice_to_the_menu() {
+        use std::os::windows::ffi::OsStringExt;
+        // `0` with a lone surrogate in it, a lone surrogate alone, and
+        // `pad` with a lone surrogate.
+        for wide in [&[0x30, 0xD800][..], &[0xD800][..], &[0x70, 0x61, 0x64, 0xD800][..]] {
+            let value = std::ffi::OsString::from_wide(wide);
+            assert!(value.to_str().is_none(), "{wide:?} is not text");
+            assert!(!env_chooses(Some(&value)), "{wide:?}");
         }
     }
 
