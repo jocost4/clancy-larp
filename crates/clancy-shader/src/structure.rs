@@ -1226,9 +1226,9 @@ impl<'a> Lanes<'a> {
         }
         self.masks.retain(|k, _| !split.contains(&k.0));
         self.active.retain(|lo| !split.contains(lo));
-        let mut left = Map::default();
-        let mut revived = Set::default();
-        let mut leaks = Set::default();
+        let mut left = HashMap::new();
+        let mut revived = HashSet::new();
+        let mut leaks = HashSet::new();
         for site in &sites {
             let Some(gone) = self.left[site.block] else { continue };
             let stayed = self.b.not(gone);

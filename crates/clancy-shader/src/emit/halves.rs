@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use super::bitcode::FxHashSet;
+use super::super::bitcode::FxHashSet;
 use super::{Fields, Inst, Lower, Operand, Readers, Reg, Role, RootType, Source};
 use crate::ir::{Program, Value};
 

@@ -475,7 +475,7 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
                     continue;
                 }
                 // inside a whole-wave section: by what the simulation found the value to be
-                if let Some((_, sec)) = sections[b].iter().find(|(s, sec)| i > **s && i < sec.end) {
+                if let Some((_, sec)) = a.sections[b].iter().find(|(s, sec)| i > **s && i < sec.end) {
                     for &(_, w) in &inst.writes {
                         let ok = match sec.shapes.get(&w) {
                             Some(&Shape::K(_)) => true,
