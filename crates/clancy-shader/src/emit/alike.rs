@@ -30,8 +30,9 @@
 //!
 //! Only used for the programs `by_hash` names (`by_hash::ALIKE`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+use super::bitcode::{FxHashMap, FxHashSet};
 use super::wave::{self, Shape};
 use crate::gfx10::{Fields, Operand};
 use crate::ir::{EXEC, Inst, Program, Reg, Value};
@@ -44,12 +45,27 @@ struct Loop {
     exits: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum Def {
+    Phi(usize, usize),
+    Inst(usize, usize),
+}
+
+impl Def {
+    #[inline]
+    fn block(self) -> usize {
+        match self {
+            Self::Phi(b, _) | Self::Inst(b, _) => b,
+        }
+    }
+}
+
 pub(super) struct Alike {
     /// Values (scalars, SCC, VGPR dwords) alike in every lane of the console wave where they
     /// are written.
-    same: HashSet<Value>,
-    /// Block writing each value (none: a program input).
-    def: HashMap<Value, usize>,
+    same: FxHashSet<Value>,
+    /// Block and slot writing each value (none: a program input).
+    def: FxHashMap<Value, Def>,
     loops: Vec<Loop>,
     /// Per block: the loops it lies in.
     inside: Vec<Vec<usize>>,
@@ -62,7 +78,9 @@ pub(super) struct Alike {
     /// Per block: every lane of the console wave that has not ended runs it together.
     pub all: Vec<bool>,
     /// The `v_readfirstlane` results that are the lane's own value (`find`'s `own_reads`).
-    own: Vec<Value>,
+    own: FxHashSet<Value>,
+    /// Precomputed whole-wave sections per block.
+    sections: Vec<HashMap<usize, wave::Section>>,
 }
 
 impl Alike {
@@ -76,7 +94,7 @@ impl Alike {
     fn one_round(&self, v: Value, at: usize) -> bool {
         match self.def.get(&v) {
             None => true,
-            Some(&d) => self.inside[d].iter().all(|&l| self.loops[l].blocks[at] || self.left_together[l]),
+            Some(&d) => self.inside[d.block()].iter().all(|&l| self.loops[l].blocks[at] || self.left_together[l]),
         }
     }
 
@@ -98,7 +116,7 @@ impl Alike {
         let wave_any = |d: usize| st.wave_any.get(d).copied().flatten().is_some();
         let mut out = Vec::new();
         let mut made = vec![false; p.blocks.len()];
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         for (d, region) in &self.regions {
             if self.together[*d]
                 || !needs
@@ -146,7 +164,7 @@ impl Alike {
         st: &Structured,
         v: Value,
         made: &mut [bool],
-        seen: &mut HashSet<Value>,
+        seen: &mut FxHashSet<Value>,
     ) {
         let is_mask = |x: Value| st.masks.contains_key(&x) || st.highs.contains_key(&x);
         let exec = |r: Reg| matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1);
@@ -155,7 +173,6 @@ impl Alike {
                 made[b] = true;
             }
         };
-        let mut sections: HashMap<usize, HashMap<usize, wave::Section>> = HashMap::new();
         let mut work = vec![v];
         while let Some(v) = work.pop() {
             // (a value once: SSA values have one writer, and a loop's joins lead back to
@@ -163,29 +180,27 @@ impl Alike {
             if !seen.insert(v) {
                 continue;
             }
-            let Some(&d) = self.def.get(&v) else { continue };
+            let Some(&def) = self.def.get(&v) else { continue };
+            let d = def.block();
             let block = &p.blocks[d];
-            if let Some(phi) = block.phis.iter().find(|ph| ph.value == v) {
-                for (&q, &arg) in block.preds.iter().zip(&phi.args) {
-                    mark(q);
-                    if !self.holds(arg, q) {
-                        work.push(arg);
+            let i = match def {
+                Def::Phi(_, phi_idx) => {
+                    let phi = &block.phis[phi_idx];
+                    for (&q, &arg) in block.preds.iter().zip(&phi.args) {
+                        mark(q);
+                        if !self.holds(arg, q) {
+                            work.push(arg);
+                        }
                     }
+                    continue;
                 }
-                continue;
-            }
-            let Some(i) = block
-                .insts
-                .iter()
-                .position(|i| i.writes.iter().any(|w| w.1 == v))
-            else {
-                continue;
+                Def::Inst(_, i) => i,
             };
             let inst = &block.insts[i];
             let mut from = Vec::new();
             // inside a whole-wave section: by what the simulation found the value to be, as
             // `find` judges it (before any rule)
-            let in_block = sections.entry(d).or_insert_with(|| wave::sections(p, d));
+            let in_block = &self.sections[d];
             if let Some((_, sec)) = in_block.iter().find(|(s, sec)| i > **s && i < sec.end) {
                 match sec.shapes.get(&v) {
                     Some(&Shape::Value(x)) => from.push(x),
@@ -225,7 +240,7 @@ impl Alike {
                         if exec(r) || is_mask(x) {
                             let lo = st.highs.get(&x).copied().unwrap_or(x);
                             if let Some(&w) = self.def.get(&lo) {
-                                mark(w);
+                                mark(w.block());
                             }
                         } else {
                             from.push(x);
@@ -342,12 +357,12 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
         }
         (0..n).filter(|&x| fwd[x] && back[x]).collect()
     };
-    let joins: HashMap<usize, Vec<usize>> =
+    let joins: FxHashMap<usize, Vec<usize>> =
         (0..n).filter(|&b| reached(b) && !p.blocks[b].phis.is_empty()).map(|b| (b, between(b))).collect();
     // ---- everything alike until a rule says otherwise ----
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
-    let mut def: HashMap<Value, usize> = HashMap::new();
-    let mut same: HashSet<Value> = HashSet::new();
+    let mut def: FxHashMap<Value, Def> = FxHashMap::default();
+    let mut same: FxHashSet<Value> = FxHashSet::default();
     for &(reg, v) in &p.inputs {
         // (the wave's scalars on entry; not the lanes' thread ids)
         if matches!(reg, Reg::S(c) if c != EXEC && c != EXEC + 1) {
@@ -356,15 +371,15 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
     }
     let sections: Vec<HashMap<usize, wave::Section>> = (0..n).map(|b| wave::sections(p, b)).collect();
     for (b, block) in p.blocks.iter().enumerate() {
-        for phi in &block.phis {
-            def.insert(phi.value, b);
+        for (phi_idx, phi) in block.phis.iter().enumerate() {
+            def.insert(phi.value, Def::Phi(b, phi_idx));
             if reached(b) && !matches!(phi.reg, Reg::S(c) if c == EXEC || c == EXEC + 1) && !is_mask(phi.value) {
                 same.insert(phi.value);
             }
         }
-        for inst in &block.insts {
+        for (inst_idx, inst) in block.insts.iter().enumerate() {
             for &(reg, w) in &inst.writes {
-                def.insert(w, b);
+                def.insert(w, Def::Inst(b, inst_idx));
                 // A lane mask is no number. One a compare wrote stands for the lanes' own bits
                 // of the compare (`Atom::Lane`), alike when what it compares is.
                 let compare = matches!(inst.fields, Fields::Valu(_)) && matches!(reg, Reg::S(_)) && is_mask(w);
@@ -383,7 +398,8 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
         together: vec![true; n],
         regions,
         all: vec![true; n],
-        own: own_reads.to_vec(),
+        own: own_reads.iter().copied().collect(),
+        sections,
     };
     let branch_atoms: Vec<Vec<Atom>> = (0..n)
         .map(|b| match st.exits[b] {
@@ -391,7 +407,7 @@ pub(super) fn find(p: &Program, st: &Structured, own_reads: &[Value]) -> Option<
             _ => Vec::new(),
         })
         .collect();
-    let bool_cache: std::cell::RefCell<HashMap<Bool, Vec<Atom>>> = std::cell::RefCell::new(HashMap::new());
+    let bool_cache: std::cell::RefCell<FxHashMap<Bool, Vec<Atom>>> = std::cell::RefCell::new(FxHashMap::default());
     loop {
         // the branches the whole wave takes one way, and where it stands together
         let bool_alike = |a: &Alike, b: Bool, at: usize| {
@@ -545,7 +561,7 @@ fn rule(
                 let ok = inst.reads.iter().all(|&(reg, x)| {
                     if exec(reg) || is_mask(x) {
                         let lo = st.highs.get(&x).copied().unwrap_or(x);
-                        a.def.get(&lo).is_none_or(|&d| a.all[d])
+                        a.def.get(&lo).is_none_or(|&d| a.all[d.block()])
                     } else {
                         a.holds(x, b)
                     }
@@ -818,7 +834,7 @@ mod tests {
         ];
         let makers = |p: &Program, st: &Structured, a: &Alike, v: Value| -> Vec<usize> {
             let mut made = vec![false; p.blocks.len()];
-            a.makers(p, st, v, &mut made, &mut HashSet::new());
+            a.makers(p, st, v, &mut made, &mut FxHashSet::default());
             (0..made.len()).filter(|&b| made[b]).collect()
         };
         let (p, st, a) = analysed(&words, &listing, |_| Vec::new());
