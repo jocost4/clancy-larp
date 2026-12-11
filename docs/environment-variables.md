@@ -13,7 +13,9 @@ Use the global `--lang <TAG>` option to choose the display language for a comman
 | `clancy.exe nv-profile --mb 2048` *(or `1024`)* | Creates/updates the `"Clancy (shader heap)"` NVIDIA driver profile (run from **Administrator** PowerShell/CMD). |
 | `clancy.exe nv-profile --remove` | Removes the `"Clancy (shader heap)"` NVIDIA profile (requires Administrator). |
 | `clancy.exe zip-logs` | Bundles the `*.log` files from `logs/` and `bin/logs/` (kept under those paths in the archive, so two `play.log` files stay apart), `options.ini`, `controls.ini`, `crashes.log`, and `settings.ini` into `clancy-logs-<timestamp>.zip`. The zip goes to `Clancy\logs\` when that folder exists, otherwise to the package root (`Clancy\`). Common profile paths in text are masked. Review the archive before sharing. |
-| `clancy.exe config` | Displays active `CLANCY_GAME_DIR`, `CLANCY_CACHE_DIR`, and `CLANCY_DATA_DIR` paths. |
+| `clancy.exe config` | Displays active `CLANCY_GAME_DIR`, `CLANCY_CACHE_DIR`, and `CLANCY_DATA_DIR` paths, and the compiled pipeline folder with what chose it (`CLANCY_PIPELINE_CACHE_DIR`, `pipeline_cache_dir` in the title's `settings.ini`, or the cache's `pipelines`). |
+
+`clancy.exe config` also checks that the cache, data and pipeline folders are outside the source tree. It shows the pipeline folder without making it.
 
 ---
 
