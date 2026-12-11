@@ -618,7 +618,7 @@ fn parse_vk(name: &str) -> Option<u8> {
         "SHIFT" => Some(0x10),
         "LSHIFT" | "LEFT_SHIFT" | "LEFTSHIFT" => Some(0xA0),
         "RSHIFT" | "RIGHT_SHIFT" | "RIGHTSHIFT" => Some(0xA1),
-        "CTRL" | "CONTROL" => Some(0x11),
+        "CTRL" | "CNTRL" | "CONTROL" => Some(0x11),
         "LCTRL" | "LCONTROL" | "LEFT_CTRL" | "LEFTCTRL" => Some(0xA2),
         "RCTRL" | "RCONTROL" | "RIGHT_CTRL" | "RIGHTCTRL" => Some(0xA3),
         "ALT" | "MENU" => Some(0x12),
@@ -954,7 +954,13 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["menu", "start"], 0x1B, MENU);
     push_bind(&["pause"], b'P', MENU);
     push_bind(&["view", "back", "select"], b'V', VIEW);
-    push_bind(&["map"], b'M', MENU);
+    // Keep Modern's built-in M -> Menu default. Only an explicitly bound
+    // `map` key is routed to View; `none` / `unbound` emit no key.
+    let map_has_explicit_keys = custom
+        .get("map")
+        .is_some_and(|raw| raw.split(',').any(|part| parse_vk(part.trim()).is_some()));
+    let map_bit = if map_has_explicit_keys { VIEW } else { MENU };
+    push_bind(&["map"], b'M', map_bit);
     push_bind(&["a", "sprint"], 0x10, A);
     push_bind(&["confirm"], 0x0D, A);
     push_bind(&["x", "jump"], 0x20, X);
@@ -3637,6 +3643,56 @@ mod tests {
             virtual_key: vk,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn modern_map_default_keeps_menu_without_an_explicit_map_entry() {
+        let cfg = build_bindings(&HashMap::new());
+        let pressed_m = eval_buttons(&cfg, &[ks(b'M')], 0, false, false, false);
+
+        assert_ne!(
+            pressed_m & MENU,
+            0,
+            "default M should press menu: {pressed_m:#x}"
+        );
+        assert_eq!(
+            pressed_m & VIEW,
+            0,
+            "default M should not press view: {pressed_m:#x}"
+        );
+    }
+
+    #[test]
+    fn reported_keyboard_bindings_do_not_cross_wire() {
+        assert_eq!(parse_vk("cntrl"), Some(0x11));
+        let custom = HashMap::from([
+            ("map".to_owned(), "m".to_owned()),
+            ("sprint".to_owned(), "shift".to_owned()),
+            ("jump".to_owned(), "space".to_owned()),
+            ("crouch".to_owned(), "cntrl".to_owned()),
+        ]);
+        let cfg = build_bindings(&custom);
+        let pressed = |vk| eval_buttons(&cfg, &[ks(vk)], 0, false, false, false);
+
+        let map = pressed(b'M');
+        assert_ne!(map & VIEW, 0, "map key should open the map, not menu: {map:#x}");
+        assert_eq!(map & MENU, 0, "map key must not press menu: {map:#x}");
+
+        let sprint = pressed(0xA0); // left Shift; right Shift uses 0xA1
+        assert_ne!(sprint & A, 0, "sprint key should press A: {sprint:#x}");
+        assert_eq!(sprint & X, 0, "sprint key must not press X: {sprint:#x}");
+
+        let jump = pressed(0x20);
+        assert_ne!(jump & X, 0, "jump key should press X: {jump:#x}");
+        assert_eq!(jump & A, 0, "jump key must not press A: {jump:#x}");
+
+        let crouch = pressed(0xA2); // left Ctrl; right Ctrl uses 0xA3
+        assert_ne!(crouch & LEFT_STICK, 0, "crouch key should press L3: {crouch:#x}");
+        assert_eq!(crouch & A, 0, "crouch key must not press A: {crouch:#x}");
+
+        let menu = pressed(0x1B);
+        assert_ne!(menu & MENU, 0, "menu key should press menu: {menu:#x}");
+        assert_eq!(menu & VIEW, 0, "menu key must not press view: {menu:#x}");
     }
 
     #[test]
