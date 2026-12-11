@@ -49,8 +49,9 @@ const RECORD: usize = 32;
 const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
-/// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 21] = [
+/// runtime knobs, scripted input (a path that a test harness gives each
+/// run), logging and this switch itself.
+const RUNTIME_ONLY: [&str; 22] = [
     "CLANCY_PRELOAD",
     "CLANCY_KEEP_GRAPHICS_PIPELINES",
     "CLANCY_KEEP_DRAWN_PIPELINES",
@@ -65,6 +66,7 @@ const RUNTIME_ONLY: [&str; 21] = [
     "CLANCY_CARD_TIMES",
     "CLANCY_TRACY_FINE",
     "CLANCY_TRACY_WAIT",
+    "CLANCY_INPUT_SCRIPT",
     "CLANCY_WARM_MANIFEST",
     // The title's recording-thread count (`apps/clancy` `subrender`): it does
     // not reach a pipeline's description, so a live A/B of it keeps the manifest.
@@ -678,7 +680,7 @@ mod tests {
             "CLANCY_PRELOAD", "CLANCY_PRELOAD_FLUSH_S", "CLANCY_KEEP_GRAPHICS_PIPELINES", "CLANCY_KEEP_DRAWN_PIPELINES",
             "CLANCY_KEEP_WORLD_LOAD", "CLANCY_QUAD_PREWARM", "CLANCY_QUAD_VARIANT_WAIT", "CLANCY_PIPELINE_BLOBS_MEMORY_MB",
             "CLANCY_PIPELINE_WAIT_MS", "CLANCY_PIPELINE_HOLD_PRIORITY", "CLANCY_WORKER_STACK_MB", "CLANCY_LOG",
-            "CLANCY_LOG_FILE", "CLANCY_CARD_TIMES", "CLANCY_WARM_MANIFEST",
+            "CLANCY_LOG_FILE", "CLANCY_CARD_TIMES", "CLANCY_INPUT_SCRIPT", "CLANCY_WARM_MANIFEST",
             "CLANCY_SUBRENDER_WORKERS", "clancy_log", "PATH", "CLANCYX",
             "CLANCY_SHADER_REPLACE", "VKD3D_CONFIG", "CLANCY_PRELOADX", "Clancy_Pipeline_Blobs",
         ];
@@ -735,6 +737,29 @@ mod tests {
             [("CLANCY_SHADER_REPLACE", "1")].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v))),
         ));
         assert!(decode(&bytes, &changed.identity()).is_none());
+    }
+
+    /// A test harness gives each run its own script file; the path is no input
+    /// of a blob's name, so a run with another path still reads the manifest.
+    /// Only that name is left out: a longer one still changes the identity.
+    #[test]
+    fn changing_the_input_script_reuses_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in ["CLANCY_INPUT_SCRIPT", "Clancy_Input_Script"] {
+            for path in ["C:/runs/a/input.route", "C:/runs/b/input.route", ""] {
+                let mut scripted = base.clone();
+                scripted.env.extend(blob_env([(OsString::from(key), OsString::from(path))].into_iter()));
+                let entries = decode(&bytes, &scripted.identity())
+                    .unwrap_or_else(|| panic!("{key}={path:?} invalidated the manifest"));
+                assert_eq!(entries.get(&name(1)), Some(&name(2)));
+            }
+        }
+        let mut longer = base.clone();
+        longer
+            .env
+            .extend(blob_env([(OsString::from("CLANCY_INPUT_SCRIPT_2"), OsString::from("x"))].into_iter()));
+        assert!(decode(&bytes, &longer.identity()).is_none(), "a longer name changes the identity");
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a
