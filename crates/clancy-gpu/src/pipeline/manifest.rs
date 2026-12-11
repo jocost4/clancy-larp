@@ -50,7 +50,7 @@ const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 20] = [
+const RUNTIME_ONLY: [&str; 21] = [
     "CLANCY_PRELOAD",
     "CLANCY_KEEP_GRAPHICS_PIPELINES",
     "CLANCY_KEEP_DRAWN_PIPELINES",
@@ -66,6 +66,9 @@ const RUNTIME_ONLY: [&str; 20] = [
     "CLANCY_TRACY_FINE",
     "CLANCY_TRACY_WAIT",
     "CLANCY_WARM_MANIFEST",
+    // The title's recording-thread count (`apps/clancy` `subrender`): it does
+    // not reach a pipeline's description, so a live A/B of it keeps the manifest.
+    "CLANCY_SUBRENDER_WORKERS",
     // The input mapping and button prompts, and the mouse and driving knobs
     // with them: the play launchers set different values of the first four
     // (mnk/pad, keys/xbox/playstation) and of the last two between them, and
@@ -675,7 +678,8 @@ mod tests {
             "CLANCY_PRELOAD", "CLANCY_PRELOAD_FLUSH_S", "CLANCY_KEEP_GRAPHICS_PIPELINES", "CLANCY_KEEP_DRAWN_PIPELINES",
             "CLANCY_KEEP_WORLD_LOAD", "CLANCY_QUAD_PREWARM", "CLANCY_QUAD_VARIANT_WAIT", "CLANCY_PIPELINE_BLOBS_MEMORY_MB",
             "CLANCY_PIPELINE_WAIT_MS", "CLANCY_PIPELINE_HOLD_PRIORITY", "CLANCY_WORKER_STACK_MB", "CLANCY_LOG",
-            "CLANCY_LOG_FILE", "CLANCY_CARD_TIMES", "CLANCY_WARM_MANIFEST", "clancy_log", "PATH", "CLANCYX",
+            "CLANCY_LOG_FILE", "CLANCY_CARD_TIMES", "CLANCY_WARM_MANIFEST",
+            "CLANCY_SUBRENDER_WORKERS", "clancy_log", "PATH", "CLANCYX",
             "CLANCY_SHADER_REPLACE", "VKD3D_CONFIG", "CLANCY_PRELOADX", "Clancy_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
@@ -684,10 +688,14 @@ mod tests {
     }
 
     #[test]
-    fn changing_tracy_settings_reuses_the_warm_manifest() {
+    fn changing_runtime_knobs_reuses_the_warm_manifest() {
         let base = parts();
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
-        for (key, value) in [("CLANCY_TRACY_FINE", "1"), ("CLANCY_TRACY_WAIT", "10")] {
+        for (key, value) in [
+            ("CLANCY_TRACY_FINE", "1"),
+            ("CLANCY_TRACY_WAIT", "10"),
+            ("CLANCY_SUBRENDER_WORKERS", "6"),
+        ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
             let entries = decode(&bytes, &recording.identity())
