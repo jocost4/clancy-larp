@@ -56,8 +56,6 @@
     0xeae3498e6553afa8, // CS_CalcRasterClassificationListCounts
     0xe798cc38df9dabc0, // CS_LightMapPropagate
     0xf8f50ab85e7b10bb, // CS_DrawBatch
-    0xcbf9b65f2249ba96, // CS_CullWaterPatchesUsingCalmingInfo
-    0xbad01f53f53248e5, // plane-shot LDS fault (131 dwords)
     // - CS_CullWaterPatchesUsingCalmingInfo: three LDS reads that lanes outside EXEC can reach
     //   (an NVIDIA card stopped the program there, Xid 109).
     // - The plane-shot compute program: a read of its 131-dword LDS array by such a lane, an
