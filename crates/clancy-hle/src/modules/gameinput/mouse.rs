@@ -1114,13 +1114,7 @@ fn store() -> &'static Mutex<LiveStore> {
         let mut wheel_inv = std::env::var("CLANCY_WHEEL_SCROLL_INVERT")
             .or_else(|_| std::env::var("DARNER_WHEEL_SCROLL_INVERT"))
             .is_ok_and(|v| v.trim() == "1");
-        let mut auto_center = std::env::var("CLANCY_VEHICLE_AUTO_CENTER")
-            .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
-            .ok()
-            .and_then(|v| AutoCenterMode::parse(&v))
-            // Clancy's default since 1.7.0: the camera waits 1.5 s after the mouse moves it
-            // (upstream: On).
-            .unwrap_or(AutoCenterMode::Auto);
+        let mut auto_center = default_vehicle_auto_center();
         let mut enabled = controls_mode() != ControlsMode::Pad;
 
         let mut custom: HashMap<String, String> = HashMap::new();
@@ -1941,6 +1935,16 @@ pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
     })
 }
 
+fn default_vehicle_auto_center() -> AutoCenterMode {
+    std::env::var("CLANCY_VEHICLE_AUTO_CENTER")
+        .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
+        .ok()
+        .and_then(|v| AutoCenterMode::parse(&v))
+        // Clancy's default since 1.7.0: the camera waits 1.5 s after the mouse moves it
+        // (upstream: On).
+        .unwrap_or(AutoCenterMode::Auto)
+}
+
 fn default_controls_ini_text(keyboard_driving: bool) -> String {
     let mut lines = vec![
         "# Mouse & Keyboard controls for clancy (editable live via F10 -> Controls)".to_owned(),
@@ -1948,7 +1952,6 @@ fn default_controls_ini_text(keyboard_driving: bool) -> String {
         "sensitivity = 1.00".to_owned(),
         "invert_y = 0".to_owned(),
         "wheel_invert = 0".to_owned(),
-        "vehicle_auto_center = 1".to_owned(),
         format!(
             "keyboard_driving = {}",
             if keyboard_driving { "1" } else { "0" }
@@ -1969,7 +1972,7 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
         s.sens = 1.0;
         s.invert_y = false;
         s.wheel_invert = false;
-        s.vehicle_auto_center = AutoCenterMode::On;
+        s.vehicle_auto_center = default_vehicle_auto_center();
         s.enabled = controls_mode() != ControlsMode::Pad;
         apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Classic);
         s.profile = Profile::Classic;
@@ -3682,6 +3685,47 @@ mod tests {
 
         let unbound = build_bindings(&parse_ini_text("move_up = none\n"));
         assert!(unbound.move_up.is_empty());
+    }
+
+    #[test]
+    fn reset_leaves_vehicle_auto_center_to_the_launcher() {
+        // The settings store and launcher environment are process-wide. Give each
+        // case its own test process and a real controls.ini with an old override.
+        const CASE: &str = "CLANCY_TEST_RESET_CAMERA_EXPECTED";
+        if let Ok(expected) = std::env::var(CASE) {
+            let ini = PathBuf::from(std::env::var_os("CLANCY_CONTROLS_INI").unwrap());
+            assert!(ini.starts_with(std::env::temp_dir()));
+            assert_eq!(controls_path(), ini);
+            assert_eq!(vehicle_auto_center_mode(), AutoCenterMode::Auto);
+            let saved = reset_defaults().unwrap();
+            assert_eq!(saved, ini);
+            assert_eq!(vehicle_auto_center_mode().as_str(), expected);
+            let text = std::fs::read_to_string(saved).unwrap();
+            assert!(!parse_ini_text(&text).contains_key("vehicle_auto_center"));
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("clancy-reset-camera-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("controls.ini");
+        let thread = std::thread::current();
+        for (value, expected) in [("0", "off"), ("1", "on")] {
+            std::fs::write(&ini, "vehicle_auto_center = auto\n").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread.name().unwrap(), "--nocapture"])
+                .env("CLANCY_VEHICLE_AUTO_CENTER", value)
+                .env("CLANCY_CONTROLS_INI", &ini)
+                .env(CASE, expected)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
