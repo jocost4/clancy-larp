@@ -280,6 +280,8 @@
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "Deja al juego usar su cola de cómputo asíncrono.",
         "setting.async_compute_enabled.label": "Cómputo asíncrono",
+        "setting.borderless.about": "La ventana sin bordes sobre todo el monitor (activado) o una ventana con su marco (desactivado). Alt+Intro también cambia.",
+        "setting.borderless.label": "Pantalla completa sin bordes",
         "setting.bvh_quality.about": "Calidad de las estructuras de trazado de rayos.",
         "setting.bvh_quality.label": "Calidad de estructuras de trazado",
         "setting.damage_models_enabled.about": "Modelos de daños de vehículos y objetos.",

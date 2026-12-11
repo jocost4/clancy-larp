@@ -279,6 +279,8 @@
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "Lets the title run work on its asynchronous compute queue.",
         "setting.async_compute_enabled.label": "Asynchronous compute",
+        "setting.borderless.about": "The window as a borderless one over its whole monitor (on), or a window with its frame (off). Alt+Enter switches too.",
+        "setting.borderless.label": "Borderless fullscreen",
         "setting.bvh_quality.about": "Quality of the ray-tracing structures.",
         "setting.bvh_quality.label": "Ray-tracing structure quality",
         "setting.damage_models_enabled.about": "Damage models of vehicles and objects.",

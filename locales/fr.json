@@ -282,6 +282,8 @@
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "Autorise le titre à utiliser sa file de calcul asynchrone.",
         "setting.async_compute_enabled.label": "Calcul asynchrone",
+        "setting.borderless.about": "La fenêtre sans bordure sur tout l'écran (activé) ou une fenêtre avec son cadre (désactivé). Alt+Entrée bascule aussi.",
+        "setting.borderless.label": "Plein écran sans bordure",
         "setting.bvh_quality.about": "Qualité des structures de ray tracing.",
         "setting.bvh_quality.label": "Structure ray tracing",
         "setting.damage_models_enabled.about": "Modèles de dégâts des véhicules et objets.",

@@ -282,6 +282,8 @@
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "允许游戏在异步计算队列上执行任务。",
         "setting.async_compute_enabled.label": "异步计算",
+        "setting.borderless.about": "窗口以无边框方式铺满整个显示器（开），或为带边框的窗口（关）。Alt+Enter 也可切换。",
+        "setting.borderless.label": "无边框全屏",
         "setting.bvh_quality.about": "光线追踪加速结构的品质。",
         "setting.bvh_quality.label": "光追结构品质",
         "setting.damage_models_enabled.about": "载具和物体的损毁模型。",

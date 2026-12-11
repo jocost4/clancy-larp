@@ -281,6 +281,8 @@
     "setting.antilag2.label": "AMD Anti-Lag 2",
     "setting.async_compute_enabled.about": "Разрешает игре выполнять задачи в очереди асинхронных вычислений.",
     "setting.async_compute_enabled.label": "Асинхронные вычисления",
+    "setting.borderless.about": "Окно без рамки на весь монитор (вкл.) или окно с рамкой (выкл.). Alt+Enter тоже переключает.",
+    "setting.borderless.label": "Полноэкранный без рамки",
     "setting.bvh_quality.about": "Качество и детализация BVH-структур трассировки лучей.",
     "setting.bvh_quality.label": "Качество структур RT (BVH)",
     "setting.damage_models_enabled.about": "Модели повреждений транспорта и объектов.",
