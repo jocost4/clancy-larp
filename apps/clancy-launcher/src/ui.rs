@@ -953,6 +953,9 @@ impl App {
         let (tx, rx) = channel();
         let p = progress.clone();
         let root = self.root.clone();
+        // Said after a download that never reached its server (a network or provider blocking it).
+        let blocked = self.t("m_net_blocked").to_owned();
+        let told = move |e: anyhow::Error| if clancy_net::unreachable(&e) { format!("{e:#}\n\n{blocked}") } else { format!("{e:#}") };
         match &work {
             Work::Deps(sets) => {
                 let sets = sets.clone();
@@ -962,8 +965,8 @@ impl App {
                         match deps::install(&layer.bin, set, &p) {
                             Ok(mut done) => lines.append(&mut done),
                             Err(e) => {
-                                let _ = tx.send(Err(format!("{}{e:#}", lines.iter().map(|l| format!("{l}
-")).collect::<String>())));
+                                let _ = tx.send(Err(format!("{}{}", lines.iter().map(|l| format!("{l}
+")).collect::<String>(), told(e))));
                                 return;
                             }
                         }
@@ -974,7 +977,7 @@ impl App {
             Work::Update(release) => {
                 let release = release.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(update::install(&root, &release, &p).map(|()| Vec::new()).map_err(|e| format!("{e:#}")));
+                    let _ = tx.send(update::install(&root, &release, &p).map(|()| Vec::new()).map_err(told));
                 });
             }
             Work::MoveCache(from, to) => {
@@ -991,7 +994,7 @@ impl App {
                         match deps::install(&layer.bin, deps::Set::Streamline, &p) {
                             Ok(mut done) => lines.append(&mut done),
                             Err(e) => {
-                                let _ = tx.send(Err(format!("{e:#}")));
+                                let _ = tx.send(Err(told(e)));
                                 return;
                             }
                         }
@@ -1000,7 +1003,7 @@ impl App {
                         lines.append(&mut done);
                         lines
                     });
-                    let _ = tx.send(result.map_err(|e| format!("{e:#}")));
+                    let _ = tx.send(result.map_err(told));
                 });
             }
         }
@@ -1746,9 +1749,15 @@ impl App {
         ui.add_space(4.0);
         self.picker_card(ui, "upscaler", "upscaler", "upscaler_note", true);
         let uses_fsr = fsr && self.s.get("upscaler") != "game taa";
+        // Clancy's upscaler at PLAY (`play::menu_choices`): DLSS where its DLL is here, else the
+        // same mode by FSR; FSR where its DLLs are. Frame generation needs one of them: its inputs
+        // come with the upscaler's dispatch. DLSS alone is enough (1.7.7: it asked for FSR).
+        let dlss = play::has_dlss(self.root.layer.as_ref());
+        let chosen = self.s.get("upscaler").to_owned();
+        let upscaled = if chosen.starts_with("dlss ") { dlss || fsr } else { chosen.starts_with("fsr ") && fsr };
         self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", uses_fsr);
-        self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", uses_fsr);
-        self.picker_card(ui, "frame_generation", "framegen", "framegen_note", uses_fsr);
+        self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", upscaled);
+        self.picker_card(ui, "frame_generation", "framegen", "framegen_note", upscaled);
         // DLSS frame generation's backend: Streamline only on an NVIDIA card with it fetched and
         // DLSS's frames asked for; otherwise the picker is off and Clancy's own is used.
         if self.has_nvidia {
@@ -1756,7 +1765,9 @@ impl App {
             self.picker_card(ui, "fg_backend", "fg_backend", "fg_backend_note", usable);
         }
         let up = self.s.get("upscaler");
-        if !fsr {
+        if !fsr && !dlss {
+            banner(ui, self.t("no_upscaler"), true);
+        } else if !upscaled && up != "game taa" {
             banner(ui, self.t("no_fsr"), true);
         } else if up.ends_with(" native") && self.s.get("console") == "series-s" {
             // The Series S profile has no room for native size at boot: PLAY makes it quality.
