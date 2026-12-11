@@ -482,6 +482,8 @@
         "setting.vsync.label": "垂直同步",
         "setting.volumetrics_lighting_quality.about": "體積效果光照品質。",
         "setting.volumetrics_lighting_quality.label": "體積光照品質",
+        "setting.volumetrics_quality.about": "體積效果品質（霧、光束）。",
+        "setting.volumetrics_quality.label": "體積品質",
         "setting.volumetrics_raymarch_resolution_unclamped.about": "以未限制解析度執行體積光線步進。",
         "setting.volumetrics_raymarch_resolution_unclamped.label": "體積全解析度",
         "setting.vrs_enabled.about": "可變速率著色（VRS）。",

@@ -482,6 +482,8 @@
     "setting.vsync.label": "V-Sync",
     "setting.volumetrics_lighting_quality.about": "Качество освещения объёмных эффектов (туман, облака).",
     "setting.volumetrics_lighting_quality.label": "Освещение объёма",
+    "setting.volumetrics_quality.about": "Качество объёмных эффектов (туман, лучи света).",
+    "setting.volumetrics_quality.label": "Качество объёма",
     "setting.volumetrics_raymarch_resolution_unclamped.about": "Полное (неурезанное) разрешение ray marching для объёмного тумана и облаков.",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "Полн. разр. объёма",
     "setting.vrs_enabled.about": "Затенение с переменной частотой (Variable-Rate Shading).",

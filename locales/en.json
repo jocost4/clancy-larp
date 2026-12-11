@@ -480,6 +480,8 @@
         "setting.vsync.label": "V-Sync",
         "setting.volumetrics_lighting_quality.about": "Quality of the lighting of volumetric effects.",
         "setting.volumetrics_lighting_quality.label": "Volumetric lighting quality",
+        "setting.volumetrics_quality.about": "Quality of volumetric effects (fog, light shafts).",
+        "setting.volumetrics_quality.label": "Volumetrics quality",
         "setting.volumetrics_raymarch_resolution_unclamped.about": "Ray marching of volumetric effects at an unclamped resolution.",
         "setting.volumetrics_raymarch_resolution_unclamped.label": "Volumetric full resolution",
         "setting.vrs_enabled.about": "Variable-rate shading.",

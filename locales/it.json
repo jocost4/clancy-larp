@@ -480,6 +480,8 @@
         "setting.vsync.label": "V-Sync",
         "setting.volumetrics_lighting_quality.about": "Qualità dell'illuminazione degli effetti volumetrici.",
         "setting.volumetrics_lighting_quality.label": "Qualità illuminazione volumetrica",
+        "setting.volumetrics_quality.about": "Qualità degli effetti volumetrici (nebbia, fasci di luce).",
+        "setting.volumetrics_quality.label": "Qualità volumetrica",
         "setting.volumetrics_raymarch_resolution_unclamped.about": "Ray marching degli effetti volumetrici a risoluzione non limitata.",
         "setting.volumetrics_raymarch_resolution_unclamped.label": "Volumetrici a piena risoluzione",
         "setting.vrs_enabled.about": "Variable-rate shading.",
