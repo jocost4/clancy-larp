@@ -11,10 +11,12 @@
 //!   `array` and `out_indices` remain linked with the BLAS.
 //! - **Content-hashed DXIL cache**: avoids spawning `dxc.exe` on repeat runs.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use crate::host::{FastMap, FastSet};
 
 use clancy_shader::emit::omm::{self, Format, d3d12 as ommd};
 use clancy_shader::emit::omm_bake::{self, BakeConstants, OMM_BAKE_THREADS};
@@ -54,19 +56,24 @@ unsafe impl Send for OmmLink {}
 // SAFETY: same as `Send`.
 unsafe impl Sync for OmmLink {}
 
-static OMMS: Mutex<Option<HashMap<(u64, u32), OmmLink>>> = Mutex::new(None);
+static OMMS: Mutex<Option<FastMap<u64, FastMap<u32, OmmLink>>>> = Mutex::new(None);
 
 /// Links (or clears) a baked `OmmLink` for `(dest, geometry)`.
 pub(crate) fn link_omm(dest: u64, geometry: u32, link: Option<OmmLink>) {
     let mut guard = OMMS.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
+    let map = guard.get_or_insert_with(FastMap::default);
     match link {
         Some(l) => {
-            map.insert((dest, geometry), l);
+            map.entry(dest).or_default().insert(geometry, l);
             omm::note_linked();
         }
         None => {
-            map.remove(&(dest, geometry));
+            if let Some(geoms) = map.get_mut(&dest) {
+                geoms.remove(&geometry);
+                if geoms.is_empty() {
+                    map.remove(&dest);
+                }
+            }
         }
     }
 }
@@ -75,7 +82,7 @@ pub(crate) fn link_omm(dest: u64, geometry: u32, link: Option<OmmLink>) {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn omm_of(dest: u64, geometry: u32) -> Option<OmmLink> {
     let guard = OMMS.lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_ref()?.get(&(dest, geometry)).cloned()
+    guard.as_ref()?.get(&dest)?.get(&geometry).cloned()
 }
 
 /// Returns whether `(dest, geometry)` currently has a linked `OmmLink`.
@@ -90,11 +97,8 @@ pub(crate) fn has_omm(dest: u64, geometry: u32) -> bool {
 pub(crate) fn take_blas_omms(dest: u64, retired: &mut Vec<OmmLink>) {
     let mut guard = OMMS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(map) = guard.as_mut() else { return };
-    let keys: Vec<(u64, u32)> = map.keys().copied().filter(|&(d, _)| d == dest).collect();
-    for k in keys {
-        if let Some(l) = map.remove(&k) {
-            retired.push(l);
-        }
+    if let Some(geoms) = map.remove(&dest) {
+        retired.extend(geoms.into_values());
     }
 }
 
@@ -106,11 +110,11 @@ pub(crate) fn move_blas_omms(from: u64, to: u64) {
     }
     let mut guard = OMMS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(map) = guard.as_mut() else { return };
-    let geoms: Vec<u32> = map.keys().filter(|&&(d, _)| d == from).map(|&(_, g)| g).collect();
-    for g in geoms {
-        if let Some(v) = map.get(&(from, g)).cloned() {
-            map.insert((to, g), v);
-        }
+    let Some(src_geoms) = map.get(&from) else { return };
+    let cloned: Vec<(u32, OmmLink)> = src_geoms.iter().map(|(&g, v)| (g, v.clone())).collect();
+    let dst = map.entry(to).or_default();
+    for (g, v) in cloned {
+        dst.insert(g, v);
     }
 }
 
@@ -297,24 +301,24 @@ struct RegisteredSource {
     baked_generation: u64,
 }
 
-static SOURCES: Mutex<Option<HashMap<(u64, u32), RegisteredSource>>> = Mutex::new(None);
+static SOURCES: Mutex<Option<FastMap<u64, FastMap<u32, RegisteredSource>>>> = Mutex::new(None);
 
 struct VertexRegistry {
-    map: HashMap<u64, AlphaSource>,
+    map: FastMap<u64, AlphaSource>,
     spans: BTreeMap<u64, (u64, u64, u32)>,
     order: VecDeque<u64>,
     pending_rebuilds: VecDeque<u64>,
-    pending_set: HashSet<u64>,
+    pending_set: FastSet<u64>,
 }
 
 impl VertexRegistry {
     fn new() -> Self {
         Self {
-            map: HashMap::new(),
+            map: FastMap::default(),
             spans: BTreeMap::new(),
             order: VecDeque::new(),
             pending_rebuilds: VecDeque::new(),
-            pending_set: HashSet::new(),
+            pending_set: FastSet::default(),
         }
     }
 }
@@ -352,15 +356,16 @@ pub(crate) fn rebuild_budget() -> usize {
 #[allow(dead_code)]
 pub(crate) fn register_alpha_source(dest: u64, geometry: u32, source: AlphaSource) {
     let mut guard = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    match map.get_mut(&(dest, geometry)) {
+    let map = guard.get_or_insert_with(FastMap::default);
+    let geoms = map.entry(dest).or_default();
+    match geoms.get_mut(&geometry) {
         Some(entry) => {
             if source.generation != entry.source.generation {
                 entry.source = source;
             }
         }
         None => {
-            map.insert((dest, geometry), RegisteredSource { source, baked_generation: 0 });
+            geoms.insert(geometry, RegisteredSource { source, baked_generation: 0 });
         }
     }
 }
@@ -370,7 +375,12 @@ pub(crate) fn register_alpha_source(dest: u64, geometry: u32, source: AlphaSourc
 pub(crate) fn clear_alpha_source(dest: u64, geometry: u32) {
     let mut guard = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(map) = guard.as_mut() {
-        map.remove(&(dest, geometry));
+        if let Some(geoms) = map.get_mut(&dest) {
+            geoms.remove(&geometry);
+            if geoms.is_empty() {
+                map.remove(&dest);
+            }
+        }
     }
 }
 
@@ -379,7 +389,7 @@ pub(crate) fn clear_alpha_source(dest: u64, geometry: u32) {
 pub(crate) fn clear_blas_sources(dest: u64) {
     let mut guard = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(map) = guard.as_mut() {
-        map.retain(|&(d, _), _| d != dest);
+        map.remove(&dest);
     }
 }
 
@@ -390,20 +400,23 @@ pub(crate) fn move_blas_sources(from: u64, to: u64) {
         return;
     }
     let mut guard = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(map) = guard.as_mut() {
-        let geoms: Vec<u32> = map
-            .keys()
-            .filter(|&&(d, _)| d == from)
-            .map(|&(_, g)| g)
-            .collect();
-        for g in geoms {
-            if let Some(v) = map.get(&(from, g)).map(|r| RegisteredSource {
-                source: r.source.clone(),
-                baked_generation: r.baked_generation,
-            }) {
-                map.entry((to, g)).or_insert(v);
-            }
-        }
+    let Some(map) = guard.as_mut() else { return };
+    let Some(src_geoms) = map.get(&from) else { return };
+    let entries: Vec<(u32, RegisteredSource)> = src_geoms
+        .iter()
+        .map(|(&g, r)| {
+            (
+                g,
+                RegisteredSource {
+                    source: r.source.clone(),
+                    baked_generation: r.baked_generation,
+                },
+            )
+        })
+        .collect();
+    let dst = map.entry(to).or_default();
+    for (g, v) in entries {
+        dst.entry(g).or_insert(v);
     }
 }
 
@@ -1120,12 +1133,12 @@ pub(crate) fn prepare_pending(
 ) -> Option<PreparedBake> {
     let pending: Vec<(BakeGeometryInput, AlphaSource)> = {
         let guard = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
-        let map = guard.as_ref()?;
+        let geoms = guard.as_ref()?.get(&dest)?;
         geometries
             .iter()
             .filter(|g| g.tri_count > 0)
             .filter_map(|g| {
-                let entry = map.get(&(dest, g.geometry_index))?;
+                let entry = geoms.get(&g.geometry_index)?;
                 if entry.baked_generation == entry.source.generation && entry.baked_generation != 0 {
                     BAKE_COUNTS.skipped_cached.fetch_add(1, Ordering::Relaxed);
                     return None;
@@ -1588,7 +1601,7 @@ pub(crate) fn record_prepared_on_host(
     }
     let mut there_all: Vec<crate::barriers::Texture> = Vec::new();
     let mut back_all: Vec<crate::barriers::Texture> = Vec::new();
-    let mut seen_tex: HashSet<usize> = HashSet::new();
+    let mut seen_tex: FastSet<usize> = FastSet::default();
     for item in &prepared.items {
         let Some(ref copy) = item.alpha_host_tex else { continue };
         let key = Arc::as_ptr(copy) as usize;
@@ -1650,7 +1663,8 @@ pub(crate) fn commit_prepared(prepared: &PreparedBake) {
             let mut guard = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = guard
                 .as_mut()
-                .and_then(|m| m.get_mut(&(prepared.dest, item.geometry_index)))
+                .and_then(|m| m.get_mut(&prepared.dest))
+                .and_then(|g| g.get_mut(&item.geometry_index))
             {
                 entry.baked_generation = item.generation;
             }

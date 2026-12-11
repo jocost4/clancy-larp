@@ -3046,7 +3046,7 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
 
 #[derive(Default)]
 struct DeferredOmmStore {
-    builds: std::collections::HashMap<u64, (Job, Vec<(u64, u64)>)>,
+    builds: crate::host::FastMap<u64, (Job, Vec<(u64, u64)>)>,
     by_vertex: BTreeMap<u64, Vec<u64>>,
 }
 
@@ -3098,19 +3098,18 @@ fn take_deferred_omm_jobs(ready: &Ready, l: &HostList, skip_dests: &[u64]) -> Ve
         };
         let mut dests = Vec::new();
         for va in pending_vas {
-            let matching_keys: Vec<u64> = if let Some((span_end, _)) = crate::rt_omm_bake::vertex_span_for(va) {
-                store.by_vertex.range(va..span_end).map(|(&k, _)| k).collect()
-            } else if store.by_vertex.contains_key(&va) {
-                vec![va]
-            } else {
-                Vec::new()
-            };
-            for key in matching_keys {
-                if let Some(list) = store.by_vertex.get(&key) {
+            if let Some((span_end, _)) = crate::rt_omm_bake::vertex_span_for(va) {
+                for (_, list) in store.by_vertex.range(va..span_end) {
                     for &d in list {
                         if !skip_dests.contains(&d) && !dests.contains(&d) {
                             dests.push(d);
                         }
+                    }
+                }
+            } else if let Some(list) = store.by_vertex.get(&va) {
+                for &d in list {
+                    if !skip_dests.contains(&d) && !dests.contains(&d) {
+                        dests.push(d);
                     }
                 }
             }
