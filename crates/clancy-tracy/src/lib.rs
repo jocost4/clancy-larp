@@ -77,21 +77,6 @@ fn parse_tracy_wait(value: Option<&str>) -> Option<f64> {
     value.and_then(|v| v.trim().parse().ok())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_tracy_wait;
-
-    #[test]
-    fn parse_tracy_wait_reads_a_padded_number_and_defaults_to_none() {
-        assert_eq!(parse_tracy_wait(None), None);
-        assert_eq!(parse_tracy_wait(Some("30")), Some(30.0));
-        assert_eq!(parse_tracy_wait(Some(" 30 ")), Some(30.0));
-        assert_eq!(parse_tracy_wait(Some("30 ")), Some(30.0));
-        assert_eq!(parse_tracy_wait(Some("soon")), None);
-        assert_eq!(parse_tracy_wait(Some("")), None);
-    }
-}
-
 /// Whether the zones in the hottest paths are recorded
 /// (`CLANCY_TRACY_FINE=1`, read once).
 #[inline(always)]
@@ -536,5 +521,20 @@ impl CardRow {
         }
         #[cfg(not(feature = "tracy"))]
         let _ = at;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tracy_wait;
+
+    #[test]
+    fn parse_tracy_wait_reads_a_padded_number_and_defaults_to_none() {
+        assert_eq!(parse_tracy_wait(None), None);
+        assert_eq!(parse_tracy_wait(Some("30")), Some(30.0));
+        assert_eq!(parse_tracy_wait(Some(" 30 ")), Some(30.0));
+        assert_eq!(parse_tracy_wait(Some("30 ")), Some(30.0));
+        assert_eq!(parse_tracy_wait(Some("soon")), None);
+        assert_eq!(parse_tracy_wait(Some("")), None);
     }
 }

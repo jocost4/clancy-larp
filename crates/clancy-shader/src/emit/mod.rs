@@ -2325,13 +2325,13 @@ mod widen_tests {
             .exits
             .iter()
             .find_map(|e| match e {
-                structure::LaneExit::Branch { when, .. } => Some(when.clone()),
+                structure::LaneExit::Branch { when, .. } => Some(*when),
                 _ => None,
             })
             .expect("branch condition");
         let mut st = base.st.clone();
         st.exits = vec![
-            structure::LaneExit::Branch { when: when.clone(), taken: 1, not_taken: 2 },
+            structure::LaneExit::Branch { when, taken: 1, not_taken: 2 },
             structure::LaneExit::Jump(2),
             structure::LaneExit::Branch { when, taken: 0, not_taken: 3 },
             structure::LaneExit::End,

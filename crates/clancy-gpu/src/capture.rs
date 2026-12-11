@@ -52,23 +52,6 @@ fn parse_capture_frames(value: Option<&str>) -> u64 {
     value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n != 0).unwrap_or(1)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_capture_frames;
-
-    #[test]
-    fn parse_capture_frames_reads_a_padded_number_and_defaults_to_1() {
-        assert_eq!(parse_capture_frames(None), 1);
-        assert_eq!(parse_capture_frames(Some("8")), 8);
-        assert_eq!(parse_capture_frames(Some(" 8 ")), 8);
-        assert_eq!(parse_capture_frames(Some("8 ")), 8);
-        assert_eq!(parse_capture_frames(Some("0")), 1);
-        assert_eq!(parse_capture_frames(Some("0 ")), 1);
-        assert_eq!(parse_capture_frames(Some("soon")), 1);
-        assert_eq!(parse_capture_frames(Some("-1")), 1);
-    }
-}
-
 /// The capture key was pressed (`clancy_hle`'s input: F7, in builds with
 /// diagnostics): a frame is captured whole: its picture, its operations
 /// and every target it writes ([`dump_targets`]; some thousand files,
@@ -1779,5 +1762,22 @@ mod probe_shape_tests {
             assert!(probeable(format, 1, TEXTURE2D, 1920, 1080), "format {format}");
             assert!(probeable(format, 1, TEXTURE2D, 64, 64), "format {format} at 64x64");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_capture_frames;
+
+    #[test]
+    fn parse_capture_frames_reads_a_padded_number_and_defaults_to_1() {
+        assert_eq!(parse_capture_frames(None), 1);
+        assert_eq!(parse_capture_frames(Some("8")), 8);
+        assert_eq!(parse_capture_frames(Some(" 8 ")), 8);
+        assert_eq!(parse_capture_frames(Some("8 ")), 8);
+        assert_eq!(parse_capture_frames(Some("0")), 1);
+        assert_eq!(parse_capture_frames(Some("0 ")), 1);
+        assert_eq!(parse_capture_frames(Some("soon")), 1);
+        assert_eq!(parse_capture_frames(Some("-1")), 1);
     }
 }

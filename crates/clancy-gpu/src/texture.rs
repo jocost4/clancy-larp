@@ -295,86 +295,6 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     true
 }
 
-#[cfg(test)]
-mod alias_layout_tests {
-    use super::{alias_parts, through_fits};
-    use windows::Win32::Graphics::Direct3D12::*;
-    use windows::Win32::Graphics::Dxgi::Common::*;
-
-    fn texture(
-        format: DXGI_FORMAT,
-        levels: u16,
-        layers: u16,
-        width: u64,
-        height: u32,
-    ) -> D3D12_RESOURCE_DESC {
-        D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            Width: width,
-            Height: height,
-            DepthOrArraySize: layers,
-            MipLevels: levels,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn alias_layouts_rebuild_when_source_or_view_changes() {
-        let written = texture(DXGI_FORMAT_R32_UINT, 3, 1, 256, 256);
-        let read = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 3, 1, 256, 256);
-        assert!(through_fits(&written, &read, &written, &read));
-
-        // Different format of the same texel width at the same address.
-        let other_fmt = texture(DXGI_FORMAT_R16G16_FLOAT, 3, 1, 256, 256);
-        assert!(!through_fits(&written, &read, &other_fmt, &read));
-
-        // Different mip count on either side.
-        let fewer_written = texture(DXGI_FORMAT_R32_UINT, 2, 1, 256, 256);
-        assert!(!through_fits(&written, &read, &fewer_written, &read));
-        let fewer_read = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 1, 256, 256);
-        assert!(!through_fits(&written, &read, &written, &fewer_read));
-
-        // Different dimensions with the same format and mip count.
-        let resized = texture(DXGI_FORMAT_R32_UINT, 3, 1, 128, 256);
-        assert!(!through_fits(&written, &read, &resized, &read));
-
-        // Different resource dimension, sample desc, or texture layout.
-        let mut as_3d = written;
-        as_3d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        assert!(!through_fits(&written, &read, &as_3d, &read));
-        let mut msaa = written;
-        msaa.SampleDesc.Count = 4;
-        assert!(!through_fits(&written, &read, &msaa, &read));
-        let mut row_major = read;
-        row_major.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        assert!(!through_fits(&written, &read, &written, &row_major));
-    }
-
-    #[test]
-    fn alias_layouts_reject_same_part_count_with_different_mip_layer_split() {
-        // Both shapes have alias_parts() == 4 and identical mip-0 dimensions,
-        // but 2 layers x 2 mips has 128x128 subresources while 4 layers x 1 mip
-        // has four 256x256 slices.
-        let written_2x2 = texture(DXGI_FORMAT_R32_UINT, 2, 2, 256, 256);
-        let read_2x2 = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 2, 2, 256, 256);
-        let written_4x1 = texture(DXGI_FORMAT_R32_UINT, 1, 4, 256, 256);
-        let read_4x1 = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 4, 256, 256);
-
-        assert_eq!(alias_parts(&written_2x2), 4);
-        assert_eq!(alias_parts(&written_4x1), 4);
-        assert_eq!(alias_parts(&read_2x2), 4);
-        assert_eq!(alias_parts(&read_4x1), 4);
-
-        assert!(through_fits(&written_2x2, &read_2x2, &written_2x2, &read_2x2));
-        assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_4x1));
-        assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_2x2));
-        assert!(!through_fits(&written_2x2, &read_2x2, &written_2x2, &read_4x1));
-    }
-}
-
 /// A host copy or resolve writes `resource`: its contents are on the host,
 /// not in title memory, which stays as it was (a flag on the resource,
 /// `crate::resource::host_wrote`).
@@ -675,4 +595,84 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
         block += n;
     }
     there
+}
+
+#[cfg(test)]
+mod alias_layout_tests {
+    use super::{alias_parts, through_fits};
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    fn texture(
+        format: DXGI_FORMAT,
+        levels: u16,
+        layers: u16,
+        width: u64,
+        height: u32,
+    ) -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: width,
+            Height: height,
+            DepthOrArraySize: layers,
+            MipLevels: levels,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn alias_layouts_rebuild_when_source_or_view_changes() {
+        let written = texture(DXGI_FORMAT_R32_UINT, 3, 1, 256, 256);
+        let read = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 3, 1, 256, 256);
+        assert!(through_fits(&written, &read, &written, &read));
+
+        // Different format of the same texel width at the same address.
+        let other_fmt = texture(DXGI_FORMAT_R16G16_FLOAT, 3, 1, 256, 256);
+        assert!(!through_fits(&written, &read, &other_fmt, &read));
+
+        // Different mip count on either side.
+        let fewer_written = texture(DXGI_FORMAT_R32_UINT, 2, 1, 256, 256);
+        assert!(!through_fits(&written, &read, &fewer_written, &read));
+        let fewer_read = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 1, 256, 256);
+        assert!(!through_fits(&written, &read, &written, &fewer_read));
+
+        // Different dimensions with the same format and mip count.
+        let resized = texture(DXGI_FORMAT_R32_UINT, 3, 1, 128, 256);
+        assert!(!through_fits(&written, &read, &resized, &read));
+
+        // Different resource dimension, sample desc, or texture layout.
+        let mut as_3d = written;
+        as_3d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        assert!(!through_fits(&written, &read, &as_3d, &read));
+        let mut msaa = written;
+        msaa.SampleDesc.Count = 4;
+        assert!(!through_fits(&written, &read, &msaa, &read));
+        let mut row_major = read;
+        row_major.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        assert!(!through_fits(&written, &read, &written, &row_major));
+    }
+
+    #[test]
+    fn alias_layouts_reject_same_part_count_with_different_mip_layer_split() {
+        // Both shapes have alias_parts() == 4 and identical mip-0 dimensions,
+        // but 2 layers x 2 mips has 128x128 subresources while 4 layers x 1 mip
+        // has four 256x256 slices.
+        let written_2x2 = texture(DXGI_FORMAT_R32_UINT, 2, 2, 256, 256);
+        let read_2x2 = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 2, 2, 256, 256);
+        let written_4x1 = texture(DXGI_FORMAT_R32_UINT, 1, 4, 256, 256);
+        let read_4x1 = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 4, 256, 256);
+
+        assert_eq!(alias_parts(&written_2x2), 4);
+        assert_eq!(alias_parts(&written_4x1), 4);
+        assert_eq!(alias_parts(&read_2x2), 4);
+        assert_eq!(alias_parts(&read_4x1), 4);
+
+        assert!(through_fits(&written_2x2, &read_2x2, &written_2x2, &read_2x2));
+        assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_4x1));
+        assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_2x2));
+        assert!(!through_fits(&written_2x2, &read_2x2, &written_2x2, &read_4x1));
+    }
 }

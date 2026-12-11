@@ -127,7 +127,7 @@ impl Title {
             storage_bytes: storage_mb
                 .unwrap_or(0_u64)
                 .checked_mul(1_u64 << 20)
-                .unwrap_or(u64::MAX & !((1_u64 << 20) - 1)),
+                .unwrap_or(!((1_u64 << 20) - 1)),
         }
     }
 
