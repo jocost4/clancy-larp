@@ -294,7 +294,61 @@ pub enum Kind {
 }
 
 /// The folder the user picks (Windows' folder dialog), starting at `start` if it exists.
-pub fn pick_folder(title: &str, start: &str) -> Option<PathBuf> {
+/// The shader cache's folder: the one chosen in the launcher (Tools), else `cache` in Clancy's.
+pub fn cache_dir(home: &Path, chosen: &str) -> PathBuf {
+    let chosen = chosen.trim().trim_end_matches('\\');
+    if chosen.is_empty() { home.join("cache") } else { PathBuf::from(chosen) }
+}
+
+/// Moves the cache's contents from `from` into `to` (made if missing): each entry renamed, or
+/// copied and then deleted when it is on another drive. `progress` gets the megabytes done.
+pub fn move_cache(from: &Path, to: &Path, progress: &crate::update::Progress) -> std::io::Result<()> {
+    fn copy_tree(from: &Path, to: &Path, done: &mut u64, progress: &crate::update::Progress) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let (src, dst) = (e.path(), to.join(e.file_name()));
+            if e.file_type()?.is_dir() {
+                copy_tree(&src, &dst, done, progress)?;
+            } else {
+                *done += std::fs::copy(&src, &dst)?;
+                if let Ok(mut p) = progress.lock() {
+                    *p = format!("{} MB", *done >> 20);
+                }
+            }
+        }
+        Ok(())
+    }
+    std::fs::create_dir_all(to)?;
+    let mut done = 0u64;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if dst.exists() {
+            continue;
+        }
+        if std::fs::rename(&src, &dst).is_err() {
+            // Another drive: copied whole, then the original deleted.
+            if e.file_type()?.is_dir() {
+                copy_tree(&src, &dst, &mut done, progress)?;
+                std::fs::remove_dir_all(&src)?;
+            } else {
+                done += std::fs::copy(&src, &dst)?;
+                std::fs::remove_file(&src)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether one folder is the other or inside it (a cache moved into itself).
+pub fn nested(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().to_lowercase().trim_end_matches('\\').replace('/', "\\") + "\\";
+    let (a, b) = (norm(a), norm(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+pub fn pick_folder(title: &str, start: &str, new_folder: bool) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
     use windows_sys::Win32::UI::Shell::{
         BIF_NEWDIALOGSTYLE, BIF_NONEWFOLDERBUTTON, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW,
@@ -321,7 +375,7 @@ pub fn pick_folder(title: &str, start: &str) -> Option<PathBuf> {
             pidlRoot: std::ptr::null_mut(),
             pszDisplayName: std::ptr::null_mut(),
             lpszTitle: title.as_ptr(),
-            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON,
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | if new_folder { 0 } else { BIF_NONEWFOLDERBUTTON },
             lpfn: Some(callback),
             lParam: if has_start { start_w.as_ptr() as isize } else { 0 },
             iImage: 0,
@@ -404,5 +458,40 @@ mod tests {
         std::fs::write(dir.join("MicrosoftGame.config"), "<Game><TitleId> 7952987a </TitleId></Game>").unwrap();
         assert_eq!(title_id(&d).as_deref(), Some("7952987A"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cache_folder_tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_folder_is_clancys_unless_one_is_chosen() {
+        let home = Path::new("C:\\Clancy");
+        assert_eq!(cache_dir(home, ""), PathBuf::from("C:\\Clancy\\cache"));
+        assert_eq!(cache_dir(home, "  D:\\Shaders\\ "), PathBuf::from("D:\\Shaders"));
+    }
+
+    #[test]
+    fn a_folder_inside_the_other_is_refused() {
+        assert!(nested(Path::new("C:\\Clancy\\cache"), Path::new("C:\\Clancy\\cache\\new")));
+        assert!(nested(Path::new("D:\\X"), Path::new("d:\\x\\")));
+        assert!(!nested(Path::new("C:\\Clancy\\cache"), Path::new("C:\\Clancy\\cache2")));
+        assert!(!nested(Path::new("C:\\Clancy\\cache"), Path::new("D:\\Shaders")));
+    }
+
+    #[test]
+    fn a_cache_moves_whole() {
+        let base = std::env::temp_dir().join(format!("clancy-move-{}", std::process::id()));
+        let (from, to) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::write(from.join("x.bin"), b"12345").unwrap();
+        std::fs::write(from.join("sub").join("y.bin"), b"67").unwrap();
+        let progress: crate::update::Progress = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        move_cache(&from, &to, &progress).unwrap();
+        assert_eq!(std::fs::read(to.join("x.bin")).unwrap(), b"12345");
+        assert_eq!(std::fs::read(to.join("sub").join("y.bin")).unwrap(), b"67");
+        assert!(!from.join("x.bin").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

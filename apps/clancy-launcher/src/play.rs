@@ -294,7 +294,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     let bin = &layer.bin;
     set(&mut e, "CLANCY_GAME_DIR", s.get("game_dir").trim().to_owned());
     set(&mut e, "CLANCY_DATA_DIR", layer.home.join("data").display().to_string());
-    set(&mut e, "CLANCY_CACHE_DIR", layer.home.join("cache").display().to_string());
+    set(&mut e, "CLANCY_CACHE_DIR", crate::paths::cache_dir(&layer.home, s.get("cache_dir")).display().to_string());
     if let Some(r) = &layer.replace {
         set(&mut e, "CLANCY_SHADER_REPLACE", r.display().to_string());
     }

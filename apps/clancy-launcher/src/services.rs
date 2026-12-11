@@ -159,9 +159,9 @@ pub fn robocopy(from: &Path, to: &Path, flags: &[&str]) -> i32 {
         .map_or(16, |s| s.code().unwrap_or(16))
 }
 
-/// Every file and folder in `cache` deleted.
-pub fn clear_cache(layer: &Layer) {
-    if let Ok(entries) = std::fs::read_dir(layer.home.join("cache")) {
+/// Every file and folder in the shader cache's folder deleted.
+pub fn clear_cache(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
             let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };

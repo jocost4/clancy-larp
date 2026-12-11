@@ -200,6 +200,8 @@ enum Check {
 enum Work {
     Deps(Vec<deps::Set>),
     Update(Release),
+    /// The shader cache's contents moved from the first folder into the second.
+    MoveCache(PathBuf, PathBuf),
 }
 
 struct Task {
@@ -226,7 +228,10 @@ enum Then {
     /// NVIDIA's shader heap: its file shown (true) or declined; then PLAY goes on.
     NvHeap(bool),
     Update(Release),
-    ClearCache(paths::Layer),
+    /// The shader cache's folder emptied.
+    ClearCache(PathBuf),
+    /// The shader cache's contents moved to the folder just chosen.
+    MoveCache(PathBuf, PathBuf),
     Reset,
     /// The new launcher opened, this one closed (after an update).
     Relaunch,
@@ -264,7 +269,8 @@ pub struct App {
     /// The questions and notes waiting, the first one shown.
     dialogs: VecDeque<Dialog>,
     /// The folder picker's answer, while it is open (on a thread of its own).
-    folder_rx: Option<Receiver<Option<PathBuf>>>,
+    /// A folder dialog's answer, and the setting it is for (`game_dir`, `cache_dir`).
+    folder_rx: Option<(Receiver<Option<PathBuf>>, &'static str)>,
 }
 
 impl App {
@@ -429,9 +435,16 @@ impl App {
                     self.start_task(Work::Update(rel));
                 }
             }
-            Then::ClearCache(layer) => {
-                services::clear_cache(&layer);
+            Then::ClearCache(dir) => {
+                services::clear_cache(&dir);
                 self.cache_mb = None;
+            }
+            Then::MoveCache(from, to) => {
+                if paths::game_running() {
+                    self.say(self.t("m_close_game"), Kind::Warning);
+                } else {
+                    self.start_task(Work::MoveCache(from, to));
+                }
             }
             Then::Reset => {
                 let dir = self.s.get("game_dir").to_owned();
@@ -917,6 +930,12 @@ impl App {
                     let _ = tx.send(update::install(&root, &release, &p).map(|()| Vec::new()).map_err(|e| format!("{e:#}")));
                 });
             }
+            Work::MoveCache(from, to) => {
+                let (from, to) = (from.clone(), to.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(paths::move_cache(&from, &to, &p).map(|()| Vec::new()).map_err(|e| e.to_string()));
+                });
+            }
         }
         self.task = Some(Task { work, progress, done: rx });
     }
@@ -960,6 +979,14 @@ impl App {
                 (Some(Work::Deps(_)), Err(e)) => {
                     self.say(e, Kind::Warning);
                 }
+                (Some(Work::MoveCache(_, to)), Ok(_)) => {
+                    self.cache_mb = None;
+                    self.say(fmt(self.t("m_cache_moved"), &[&to.display().to_string()]), Kind::Info);
+                }
+                (Some(Work::MoveCache(..)), Err(e)) => {
+                    self.cache_mb = None;
+                    self.say(fmt(self.t("m_cache_move_bad"), &[&e]), Kind::Warning);
+                }
                 (Some(Work::Deps(_)), Ok(lines)) => {
                     self.say(fmt(self.t("m_deps_done"), &[&lines.join("
 ")]), Kind::Info);
@@ -967,12 +994,15 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(rx) = &self.folder_rx
+        if let Some((rx, key)) = &self.folder_rx
             && let Ok(picked) = rx.try_recv()
         {
+            let key = *key;
             self.folder_rx = None;
-            if let Some(p) = picked {
-                self.s.set("game_dir", p.display().to_string().trim_end_matches('\\'));
+            match (picked, key) {
+                (Some(p), "cache_dir") => self.cache_folder_chosen(p),
+                (Some(p), _) => self.s.set("game_dir", p.display().to_string().trim_end_matches('\\')),
+                (None, _) => {}
             }
         }
         if self.task.is_some() || matches!(self.check, Check::Checking(_)) || self.hw_rx.is_some() || self.folder_rx.is_some() {
@@ -1389,9 +1419,9 @@ impl App {
             let (tx, rx) = channel();
             let (title, start) = (self.t("browse_desc"), dir.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(paths::pick_folder(title, &start));
+                let _ = tx.send(paths::pick_folder(title, &start, false));
             });
-            self.folder_rx = Some(rx);
+            self.folder_rx = Some((rx, "game_dir"));
         }
         self.s.set("game_dir", dir.trim_end_matches('\\'));
         // The suggestion for this PC.
@@ -1422,7 +1452,7 @@ impl App {
         let layer = self.root.layer.clone();
         let l = layer.as_ref();
         if self.cache_mb.is_none() && let Some(layer) = l {
-            self.cache_mb = Some(paths::folder_mb(&layer.home.join("cache")));
+            self.cache_mb = Some(paths::folder_mb(&paths::cache_dir(&layer.home, self.s.get("cache_dir"))));
         }
         #[derive(Clone, Copy, PartialEq)]
         enum Dot {
@@ -1501,7 +1531,7 @@ impl App {
                 "st_cache",
                 Dot::Good,
                 if mb == 0 { self.t("cache_empty").to_owned() } else { fmt(self.t("cache_mb"), &[&mb.to_string()]) },
-                layer.home.join("cache").display().to_string(),
+                paths::cache_dir(&layer.home, self.s.get("cache_dir")).display().to_string(),
                 None,
             )),
             _ => rows.push(("st_cache", Dot::Bad, "-".to_owned(), String::new(), None)),
@@ -1714,6 +1744,70 @@ impl App {
         self.s.set("extra", extra.trim());
     }
 
+    /// Where the shader cache lives: Clancy's own `cache` folder by default, or one chosen (another
+    /// drive with room, a faster one). Typed or picked; Default goes back to Clancy's folder.
+    fn cache_folder_card(&mut self, ui: &mut egui::Ui, bw: f32) {
+        let Some(layer) = self.root.layer.clone() else { return };
+        let mut dir = paths::cache_dir(&layer.home, self.s.get("cache_dir")).display().to_string();
+        let (mut browse, mut default, mut typed) = (false, false, None);
+        egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(self.t("cache_folder")).font(title_font()));
+            ui.add(egui::Label::new(RichText::new(self.t("cache_folder_note")).font(desc()).color(c::SUB)).wrap());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let field = ui.available_width() - 2.0 * bw - 20.0;
+                let edit = ui.add_sized(vec2(field, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0)));
+                browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
+                default = button(ui, self.t("b_default"), false, bw, 32.0).clicked();
+                // A typed folder counts when the field is left: no moving, as a typed path may be
+                // half written.
+                if edit.lost_focus() && !dir.trim().is_empty() {
+                    typed = Some(PathBuf::from(dir.trim().trim_end_matches('\\')));
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if let Some(t) = typed
+            && t != paths::cache_dir(&layer.home, self.s.get("cache_dir"))
+        {
+            self.cache_folder_chosen(t);
+        }
+        if browse && self.folder_rx.is_none() {
+            let (tx, rx) = channel();
+            let (title, start) = (self.t("cache_folder_note").to_owned(), dir.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(paths::pick_folder(&title, &start, true));
+            });
+            self.folder_rx = Some((rx, "cache_dir"));
+        }
+        if default {
+            self.cache_folder_chosen(layer.home.join("cache"));
+        }
+    }
+
+    /// A new folder for the shader cache: kept, and what the old one holds offered to move there
+    /// (a cache left behind means every shader compiled again).
+    fn cache_folder_chosen(&mut self, to: PathBuf) {
+        let Some(layer) = self.root.layer.clone() else { return };
+        let from = paths::cache_dir(&layer.home, self.s.get("cache_dir"));
+        if paths::nested(&from, &to) && from != to {
+            self.say(self.t("m_cache_nested"), Kind::Warning);
+            return;
+        }
+        if to == layer.home.join("cache") {
+            self.s.set("cache_dir", "");
+        } else {
+            self.s.set("cache_dir", to.display().to_string().trim_end_matches('\\'));
+        }
+        self.cache_mb = None;
+        let mb = paths::folder_mb(&from);
+        if from != to && mb > 0 {
+            let ask = fmt(self.t("m_cache_move"), &[&mb.to_string(), &to.display().to_string()]);
+            self.ask(ask, Kind::Question, Then::MoveCache(from, to));
+        }
+    }
+
     fn page_tools(&mut self, ui: &mut egui::Ui) {
         let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::TEXT).size().x) + 36.0).fold(120.0, f32::max);
@@ -1742,6 +1836,7 @@ impl App {
                 act = "cache";
             }
         });
+        self.cache_folder_card(ui, bw);
         head(ui, self.t("grp_launcher"), false);
         card(ui, self.t("t_reset"), self.t("t_reset_note"), true, |ui| {
             if button(ui, self.t("b_reset"), false, bw, 32.0).clicked() {
@@ -1819,8 +1914,9 @@ impl App {
                     if paths::game_running() {
                         self.say(self.t("m_close_game"), Kind::Warning);
                     } else {
-                        let ask = fmt(self.t("m_clear"), &[&paths::folder_mb(&l.home.join("cache")).to_string()]);
-                        self.ask(ask, Kind::Question, Then::ClearCache(l));
+                        let dir = paths::cache_dir(&l.home, self.s.get("cache_dir"));
+                        let ask = fmt(self.t("m_clear"), &[&paths::folder_mb(&dir).to_string()]);
+                        self.ask(ask, Kind::Question, Then::ClearCache(dir));
                     }
                 }
             }
