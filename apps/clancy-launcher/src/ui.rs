@@ -839,11 +839,18 @@ impl App {
         if from <= 4 && self.nv_heap(&layer) {
             return;
         }
-        // The first start of a version that translates every shader again: said once.
-        if from <= 5 && self.s.get("shaders_seen") != play::SHADERS {
-            self.s.set("shaders_seen", play::SHADERS);
-            self.say_then(self.t("m_shaders"), Kind::Info, Then::Play(6));
-            return;
+        // The first start of a version that translates many shaders again (`clancy.exe
+        // shader-key`, the translator's version the shader cache keys on): said once.
+        if from <= 5
+            && let Some(key) = play::shader_key(&layer)
+            && self.s.get("shaders_seen") != key.version
+        {
+            let notice = play::shaders_notice(self.s.get("shaders_seen"), &key);
+            self.s.set("shaders_seen", &key.version);
+            if notice {
+                self.say_then(self.t("m_shaders"), Kind::Info, Then::Play(6));
+                return;
+            }
         }
         // Resizable BAR off: said once (the Status panel keeps it); the game starts all the same.
         // Only when the card's own BAR is off: on with no way to map it is no BIOS matter.
