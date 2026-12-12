@@ -1195,10 +1195,22 @@ fn store() -> &'static Mutex<LiveStore> {
         {
             enabled = !(v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"));
         }
+        // A file from before the vehicle keys (no radio nor headlights line), as the load finds it.
+        let before_vehicle_keys = !has_binding(&custom, "radio_wheel") && !has_binding(&custom, "headlights");
         let profile = load_profile(&mut raw_text, &mut custom);
         let on_off = |v: &str| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
-        let keyboard_driving = if let Some(v) = custom.get("keyboard_driving") {
-            on_off(v)
+        let written = custom.get("keyboard_driving").map(|v| on_off(v));
+        let keyboard_driving = if let Some(on) = written {
+            if turned_off_by_misread(on, before_vehicle_keys, profile) {
+                tracing::info!(
+                    "keyboard driving: on again (this Classic PC controls.ini, from before the vehicle keys, was read as Custom until 1.7.5, which turned it off)"
+                );
+                custom.insert("keyboard_driving".to_owned(), "1".to_owned());
+                raw_text = upsert_ini_key(&raw_text, "keyboard_driving", &[], "1");
+                true
+            } else {
+                on
+            }
         } else if let Ok(v) = std::env::var("CLANCY_KEYBOARD_DRIVING") {
             v.trim() == "1"
         } else {
@@ -1900,6 +1912,15 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
         Some(Profile::Modern) | None if matches_preset(entries, Profile::Modern) => Profile::Modern,
         _ => Profile::Custom,
     }
+}
+
+/// Whether keyboard driving, written off (`on` false), is to be turned on again: a Classic PC file
+/// from before the vehicle keys (`before_vehicle_keys`: no `radio_wheel` nor `headlights` line)
+/// was read as Custom until 1.7.5, and the first load then wrote `keyboard_driving = 0` into it,
+/// so W and S no longer drove. Read as Classic since 1.7.6, it is on again. The vehicle keys the
+/// load adds go into the file with the next save, so a later choice of off stays.
+fn turned_off_by_misread(on: bool, before_vehicle_keys: bool, profile: Profile) -> bool {
+    !on && before_vehicle_keys && profile == Profile::Classic
 }
 
 fn load_profile(raw_text: &mut String, entries: &mut HashMap<String, String>) -> Profile {
@@ -4722,6 +4743,27 @@ mod tests {
             assert!(CLASSIC_PRESET.iter().any(|&(n, _)| n == *k), "{k} is not in the preset");
             assert!(CONTROLS.iter().any(|m| m.key == *k && m.default_text == "none"), "{k}: unbound by default");
         }
+    }
+
+    #[test]
+    fn keyboard_driving_turned_off_by_the_old_misread_is_on_again_once() {
+        // A Classic file from before the vehicle keys, with the 0 the misread wrote.
+        let mut old = preset_entries(Profile::Classic);
+        old.remove("radio_wheel");
+        old.remove("headlights");
+        let before = !has_binding(&old, "radio_wheel") && !has_binding(&old, "headlights");
+        let mut text = String::new();
+        let profile = load_profile(&mut text, &mut old);
+        assert!(before);
+        assert_eq!(profile, Profile::Classic);
+        assert!(turned_off_by_misread(false, before, profile));
+        // The load added the vehicle keys: saved, the file is no longer from before them, and
+        // off chosen later stays.
+        assert!(has_binding(&old, "radio_wheel") && text.contains("radio_wheel"));
+        assert!(!turned_off_by_misread(false, false, Profile::Classic));
+        // On already, or a Custom file: as written.
+        assert!(!turned_off_by_misread(true, true, Profile::Classic));
+        assert!(!turned_off_by_misread(false, true, Profile::Custom));
     }
 
     #[test]
