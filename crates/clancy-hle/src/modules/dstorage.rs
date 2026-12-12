@@ -2600,11 +2600,12 @@ mod queue_tests {
             tag: 0,
             name: std::ptr::null(),
         };
-        assert_eq!(read_file_bytes(&request), Err(END_OF_FILE));
-        assert_eq!(read_source(&request).unwrap_err(), END_OF_FILE);
+        let mut scratch = Vec::new();
+        assert_eq!(read_file_into(&request, &mut scratch), Err(END_OF_FILE));
+        assert_eq!(read_source(&request, |_| Ok(())).unwrap_err(), END_OF_FILE);
         // A range that fits is still read, and its bytes still come back.
         let in_range = Request { offset: 1, source_size: 4, ..request };
-        assert_eq!(read_file_bytes(&in_range).unwrap(), b"ello");
+        assert_eq!(read_file_into(&in_range, &mut scratch).unwrap(), b"ello");
         release::<File>(file.cast());
         std::fs::remove_file(&path).unwrap();
     }
