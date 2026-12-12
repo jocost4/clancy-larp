@@ -207,7 +207,7 @@ reco_wait = Bu bilgisayar okunuyor...
 resolution = İşleme çözünürlüğü
 resolution_note = Varsayılan: oyunun kendisi
 rt_omm = Opacity micromaps
-rt_omm_note = Destekleyen kartlarda varsayılan olarak açık (DirectX ray tracing 1.2: güncel sürücülü GeForce RTX 30, 40 veya 50); diğer kartlarda hiçbir şey yapmaz. Yaprakların, çitlerin ve ızgaraların saydam kısımları vardır; micromaps olmadan kart, dokuyu denemek için bunlardan geçen her ışında durur. Onlarla, her nesne için bir kez yapılan bir harita hangi kısımların dolu, hangilerinin saydam olduğunu zaten söyler ve kart bunu ışın izleme donanımında çözer: bitki örtüsü yoğun sahnelerde ışın izlemeli gölge ve yansımalarda daha az iş. İlk başlatmada ışın izleme pipeline'ları yeniden oluşturulur. Başlangıçta okunur.
+rt_omm_note = Destekleyen kartlarda varsayılan olarak açık (DirectX ray tracing 1.2: güncel sürücülü GeForce RTX 40 veya 50); diğer kartlarda hiçbir şey yapmaz. Bunun için donanımı olmayan RTX 30'da varsayılan olarak kapalı (Diğer değişkenler'de CLANCY_RT_OMM=1 orada açar). Yaprakların, çitlerin ve ızgaraların saydam kısımları vardır; micromaps olmadan kart, dokuyu denemek için bunlardan geçen her ışında durur. Onlarla, her nesne için bir kez yapılan bir harita hangi kısımların dolu, hangilerinin saydam olduğunu zaten söyler ve kart bunu ışın izleme donanımında çözer: bitki örtüsü yoğun sahnelerde ışın izlemeli gölge ve yansımalarda daha az iş. İlk başlatmada ışın izleme pipeline'ları yeniden oluşturulur. Başlangıçta okunur.
 save_backup = Oynamadan önce kayıtları yedekle
 save_backup_note = Her başlatmadan önce kayıtlarınızı backups klasörüne kopyalar ve son beşini saklar (birkaç MB). Araçlar > Kayıtlar data klasörünü açar; yedekler onun yanındadır
 screen = Ekran boyutunda görüntü
