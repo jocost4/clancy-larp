@@ -28,6 +28,7 @@ mod texheap;
 mod bar;
 mod barriers;
 mod byteviews;
+mod drivercache;
 mod pix;
 mod made;
 mod heaps;

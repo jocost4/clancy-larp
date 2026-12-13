@@ -3158,9 +3158,14 @@ unsafe fn select_host_adapter() -> windows::core::Result<(ID3D12Device, Option<D
                 .unwrap_or_else(|| format!("adapter #{idx}"));
             let vendor = desc.as_ref().map_or(0, |d| d.VendorId);
             let vram_mb = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory >> 20);
+            let _ahead = crate::drivercache::prefetch_during_create(vendor);
             let mut candidate: Option<ID3D12Device> = None;
             let created = unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate) }
                 .and_then(|()| candidate.ok_or_else(windows::core::Error::empty));
+            drop(_ahead);
+            if created.is_ok() {
+                crate::drivercache::after_device_create();
+            }
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
                     Ok(()) => {

@@ -15,6 +15,9 @@
 use std::cell::RefCell;
 use std::fmt;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);
 
@@ -97,6 +100,8 @@ pub struct Tables {
     bucket: Box<[[u8; 256]; MODELS]>,
     /// ceil(2^32 / freq): exact division for the offsets inside a bucket.
     recip: [[u64; BUCKETS]; MODELS],
+    #[cfg(target_arch = "x86_64")]
+    avx2_models: std::sync::OnceLock<Box<[avx2::ModelTable; MODELS]>>,
     rank1: [u8; 256],
     rank3a: [u8; 64],
     rank3c: [u8; 256],
@@ -266,6 +271,8 @@ impl Tables {
             start,
             bucket,
             recip,
+            #[cfg(target_arch = "x86_64")]
+            avx2_models: std::sync::OnceLock::new(),
             rank1,
             rank3a,
             rank3c,
@@ -322,8 +329,7 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         records.clear();
         records.resize(blocks * stride, 0);
         let res = (|| {
-            let mut next = src.iter().copied();
-            lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
+            lanes_slice(tables, widths, per, blocks, src, &mut records)?;
             let records = records.chunks_exact(stride);
             let out = dst.chunks_exact_mut(block);
             let t = tables;
@@ -345,6 +351,22 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
 }
 
 // Lanes.
+
+fn lanes_slice(
+    tables: &Tables,
+    widths: &[u8],
+    per: usize,
+    blocks: usize,
+    src: &[u8],
+    records: &mut [u8],
+) -> Result<(), Error> {
+    #[cfg(target_arch = "x86_64")]
+    if avx2::on() {
+        return avx2::lanes(tables, widths, per, blocks, src, records);
+    }
+    let mut next = src.iter().copied();
+    lanes(tables, widths, per, blocks, |_| next.next(), records)
+}
 
 #[derive(Clone, Copy, Default)]
 struct Lane {

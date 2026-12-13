@@ -2177,6 +2177,7 @@ fn progress() {
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     note_hold_ended();
                     HOLD.store(false, Ordering::Relaxed);
+                    let _ = crate::drivercache::trim_after_pipelines();
                     let (shader_cache_hits, shader_cache_misses) = crate::shader_cache::counts();
                     // The `_s` times are thread-seconds summed over every
                     // thread since the start, as in the "host pipelines: all
