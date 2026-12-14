@@ -3735,7 +3735,6 @@ impl State {
                     whole = false;
                     continue;
                 };
-<<<<<<< HEAD
                 let size = backed_view_bytes(v.size, shadow.left(v.address));
                 if size == 0 {
                     once!("vertex buffer view: left unbound, its host copy has no bytes at its address");
@@ -3746,11 +3745,7 @@ impl State {
                     once!("vertex buffer view: cut to the bytes its host copy has");
                 }
                 shadow.refresh(list, v.address, u64::from(size), Ask::sized(Who::Vertex, u64::from(size)));
-                *view = D3D12_VERTEX_BUFFER_VIEW {
-=======
-                shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
                 views[slot] = D3D12_VERTEX_BUFFER_VIEW {
->>>>>>> fc32816 (perf(gpu): eliminate singles Vec, redundant allocations, and SipHash sets)
                     BufferLocation: shadow.gpu(v.address),
                     SizeInBytes: size,
                     StrideInBytes: v.stride,
