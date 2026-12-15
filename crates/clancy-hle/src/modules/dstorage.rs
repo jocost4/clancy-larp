@@ -2747,7 +2747,8 @@ mod queue_tests {
             source: file.cast_const(), offset: 1, source_size: 4, intermediate_size: 0, tag: 0,
             name: std::ptr::null(),
         };
-        assert_eq!(read_file_bytes(&request).unwrap(), b"ello");
+        let mut scratch = Vec::new();
+        assert_eq!(read_file_into(&request, &mut scratch).unwrap(), b"ello");
         // SAFETY: created above and not shared.
         assert!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().is_empty());
         release::<File>(file.cast());
