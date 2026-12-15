@@ -512,25 +512,14 @@ fn lay_out(
     let mut ones: Vec<One> = Vec::new();
     // Each physical page: the members with memory in it, and the bytes of the page each has
     // (from, to).
-    let mut by_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
+    let mut by_page: crate::host::FastMap<[usize; 2], Vec<(usize, usize, usize)>> = crate::host::FastMap::default();
     for (&address, m) in members.range(range.0..range.1) {
-        // One the title gave no pages has no memory of the pool's.
-        let mut any = false;
-        for (at, page) in under(address, m.end) {
-            let (from, to) = (address.max(at) - at, m.end.min(at + PAGE) - at);
-            by_page.entry(page).or_default().push((ones.len(), from, to));
-            any = true;
-        }
-        if !any {
-            continue;
-        }
         let (size, alignment) = if m.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
             (m.desc.Width.next_multiple_of(PAGE as u64), PAGE as u64)
         } else {
             // SAFETY: a plain query on a live device.
             let info = unsafe { host.device.GetResourceAllocationInfo(0, &[m.desc]) };
             if info.SizeInBytes == u64::MAX || info.Alignment == 0 {
-                by_page.values_mut().for_each(|v| v.retain(|&(i, ..)| i != ones.len()));
                 continue;
             }
             // What it takes made castable, where the host says: no less
@@ -541,6 +530,16 @@ fn lay_out(
                 info.Alignment.max(castable.map_or(0, |c| c.1)).max(PAGE as u64),
             )
         };
+        // One the title gave no pages has no memory of the pool's.
+        let mut any = false;
+        for (at, page) in under(address, m.end) {
+            let (from, to) = (address.max(at) - at, m.end.min(at + PAGE) - at);
+            by_page.entry(page).or_default().push((ones.len(), from, to));
+            any = true;
+        }
+        if !any {
+            continue;
+        }
         ones.push(One {
             address,
             desc: m.desc,

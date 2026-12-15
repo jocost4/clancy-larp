@@ -2072,13 +2072,16 @@ fn compact(m: &mut Mips) {
         name: Option<Name>,
         handles: Vec<u64>,
     }
-    let mut groups: HashMap<*const Hosted, Group> = HashMap::new();
-    let mut blocked: HashSet<*const Hosted> = HashSet::new();
+    let mut groups: crate::host::FastMap<usize, Group> = crate::host::FastMap::default();
+    let mut blocked: crate::host::FastSet<usize> = crate::host::FastSet::default();
     for (index, slot) in m.slots.iter().enumerate() {
         let Some(r) = slot.record.as_ref() else { continue };
         let Some((_, _, hosted)) = r.shown.as_ref() else { continue };
         let Some(at) = rank(hosted.heap()) else { continue };
-        let key = Arc::as_ptr(hosted);
+        let key = Arc::as_ptr(hosted) as usize;
+        if blocked.contains(&key) {
+            continue;
+        }
         let movable = r.changes.is_empty()
             && hosted.settled()
             && r.loaded.as_ref().is_none_or(|l| l.objects == 0 && l.unsent.is_none() && l.sent);
@@ -2109,7 +2112,7 @@ fn compact(m: &mut Mips) {
         })
         .map(|(_, g)| g)
         .collect();
-    order.sort_by_key(|g| g.rank);
+    order.sort_unstable_by_key(|g| g.rank);
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     for g in order {
         if moved >= COMPACT_MOST_TEXTURES || bytes >= COMPACT_MOST_BYTES || refused >= COMPACT_MOST_REFUSED {
